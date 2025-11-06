@@ -1,0 +1,61 @@
+[package]
+name = "slint-gamepad-tool"
+version = "1.0.0"
+edition = "2021"
+authors = ["Gamepad Tool Team"]
+description = "A high-performance native gamepad testing tool built with Slint and Rust"
+license = "MIT"
+
+[build-dependencies]
+slint-build = "1.14.1"
+
+[dependencies]
+slint = { version = "1.14.1", features = ["rendering-wgpu"] }
+windows = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input",
+    "Win32_UI_Input_XInput",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+]}
+tokio = { version = "1.0", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+clap = { version = "4.0", features = ["derive"] }
+log = "0.4"
+env_logger = "0.11"
+thiserror = "1.0"
+anyhow = "1.0"
+libm = "0.2"
+rand = "0.8"
+toml = "0.8"
+
+[dependencies.windows-sys]
+version = "0.61.2"
+features = [
+    "Win32_Foundation",
+    "Win32_UI_Input",
+    "Win32_UI_Input_XInput",
+]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 0
+debug = true
+
+[features]
+default = []
+# 启用调试功能（虚拟手柄等）
+debug_virtual_pad = []
+# 启用详细日志
+verbose_logging = []
+# 启用性能分析
+profiling = []
