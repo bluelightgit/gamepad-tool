@@ -9,12 +9,22 @@ use std::collections::VecDeque;
 /// 游戏手柄按钮枚举
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GamepadButton {
-    A, B, X, Y,
-    LeftShoulder, RightShoulder,
-    Back, Start,
-    LeftThumb, RightThumb,
-    DPadUp, DPadDown, DPadLeft, DPadRight,
-    LeftTrigger, RightTrigger,
+    A,
+    B,
+    X,
+    Y,
+    LeftShoulder,
+    RightShoulder,
+    Back,
+    Start,
+    LeftThumb,
+    RightThumb,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+    LeftTrigger,
+    RightTrigger,
 }
 
 /// 电量等级
@@ -96,7 +106,7 @@ pub type DirectionMap = Vec<(Direction, f32)>;
 /// 方向表示
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Direction {
-    pub angle: f32, // 弧度，0.0-2π
+    pub angle: f32,     // 弧度，0.0-2π
     pub precision: u32, // 精度，决定分组粒度
 }
 
@@ -114,26 +124,26 @@ impl<T: Clone> RingBuffer<T> {
             max_size,
         }
     }
-    
+
     pub fn push(&mut self, item: T) {
         if self.buffer.len() >= self.max_size {
             self.buffer.pop_front();
         }
         self.buffer.push_back(item);
     }
-    
+
     pub fn clear(&mut self) {
         self.buffer.clear();
     }
-    
+
     pub fn len(&self) -> usize {
         self.buffer.len()
     }
-    
+
     pub fn is_empty(&self) -> bool {
         self.buffer.is_empty()
     }
-    
+
     pub fn as_slice(&mut self) -> &[T] {
         self.buffer.make_contiguous()
     }
@@ -153,7 +163,10 @@ impl Default for GamepadState {
     fn default() -> Self {
         Self {
             axes: [0.0; 4],
-            buttons: std::array::from_fn(|_| ButtonState { is_pressed: false, value: 0.0 }),
+            buttons: std::array::from_fn(|_| ButtonState {
+                is_pressed: false,
+                value: 0.0,
+            }),
             triggers: [0.0; 2],
             timestamp: 0,
         }

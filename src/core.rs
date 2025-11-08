@@ -1,9 +1,8 @@
 //! 核心模块 - 游戏手柄工具的核心业务逻辑
 
-use std::path::Path;
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
-use anyhow::{Result, Context, anyhow};
-// Removed gamepad::GamepadManager to break circular dependency
+use std::path::Path;
 
 /// 应用程序配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,148 +150,141 @@ impl GamepadTool {
     /// 创建新的游戏手柄工具实例
     pub fn new(config_path: String) -> Result<Self> {
         log::info!("正在初始化游戏手柄工具...");
-        
-        let config = Self::load_config(&config_path)
-            .context("无法加载配置文件")?;
-        
+
+        let config = Self::load_config(&config_path).context("无法加载配置文件")?;
+
         let runtime_stats = RuntimeStats::default();
-        
+
         log::info!("游戏手柄工具初始化完成");
         Ok(Self {
             config,
             runtime_stats,
         })
     }
-    
+
     /// 加载配置文件
     fn load_config(path: &str) -> Result<AppConfig> {
         let path = Path::new(path);
-        
+
         if path.exists() {
-            let content = std::fs::read_to_string(path)
-                .context("无法读取配置文件")?;
-            let config: AppConfig = toml::from_str(&content)
-                .context("配置文件格式错误")?;
+            let content = std::fs::read_to_string(path).context("无法读取配置文件")?;
+            let config: AppConfig = toml::from_str(&content).context("配置文件格式错误")?;
             log::info!("已加载配置文件: {}", path.display());
             Ok(config)
         } else {
             log::info!("配置文件不存在，使用默认配置");
             let config = AppConfig::default();
-            
+
             // 保存默认配置
-            let content = toml::to_string_pretty(&config)
-                .context("无法序列化默认配置")?;
-            std::fs::write(path, content)
-                .context("无法创建默认配置文件")?;
-            
+            let content = toml::to_string_pretty(&config).context("无法序列化默认配置")?;
+            std::fs::write(path, content).context("无法创建默认配置文件")?;
+
             Ok(config)
         }
     }
-    
+
     /// 初始化游戏手柄系统
     pub fn initialize(&mut self) -> Result<()> {
         log::info!("正在初始化游戏手柄系统...");
-        
+
         // 这里将在后续版本中初始化游戏手柄管理器
         // self.gamepad_manager.initialize()
         //     .context("游戏手柄系统初始化失败")?;
-        
+
         log::info!("游戏手柄系统初始化完成");
         Ok(())
     }
-    
+
     /// 获取游戏手柄管理器引用 - 暂时禁用以避免循环依赖
     pub fn gamepad_manager(&mut self) -> Result<()> {
         // 暂时返回错误，直到循环依赖问题解决
         Err(anyhow!("游戏手柄管理器暂时不可用 - 循环依赖问题修复中"))
     }
-    
+
     /// 获取应用程序配置
     pub fn config(&self) -> &AppConfig {
         &self.config
     }
-    
+
     /// 获取运行时统计信息
     pub fn runtime_stats(&self) -> &RuntimeStats {
         &self.runtime_stats
     }
-    
+
     /// 更新运行时统计信息
     pub fn update_stats(&mut self) {
         self.runtime_stats.frames_rendered += 1;
-        
+
         let now = std::time::Instant::now();
         let elapsed = now.duration_since(self.runtime_stats.last_fps_update);
-        
+
         if elapsed.as_secs_f32() >= 1.0 {
             self.runtime_stats.current_fps =
                 self.runtime_stats.frames_rendered as f32 / elapsed.as_secs_f32();
             self.runtime_stats.last_fps_update = now;
             self.runtime_stats.frames_rendered = 0;
         }
-        
+
         // TODO: 实现内存和CPU使用率检测
         self.runtime_stats.memory_usage_mb = self.estimate_memory_usage();
     }
-    
+
     /// 估算内存使用量
     fn estimate_memory_usage(&self) -> f32 {
         // 简单的内存估算：仅计算配置大小
         let config_size = std::mem::size_of::<AppConfig>() as f32 / 1024.0 / 1024.0;
-        
+
         config_size
     }
-    
+
     /// 保存配置
     pub fn save_config(&self, path: &str) -> Result<()> {
-        let content = toml::to_string_pretty(&self.config)
-            .context("无法序列化配置")?;
-        
-        std::fs::write(path, content)
-            .context("无法保存配置文件")?;
-        
+        let content = toml::to_string_pretty(&self.config).context("无法序列化配置")?;
+
+        std::fs::write(path, content).context("无法保存配置文件")?;
+
         log::info!("配置已保存到: {}", path);
         Ok(())
     }
-    
+
     /// 更新配置
     pub fn update_config(&mut self, new_config: AppConfig) -> Result<()> {
         log::info!("正在更新配置...");
-        
+
         // 验证新配置
         self.validate_config(&new_config)?;
-        
+
         // TODO: 更新游戏手柄管理器配置
         // self.gamepad_manager.update_config(&new_config.gamepad)?;
-        
+
         // 更新配置
         self.config = new_config;
-        
+
         log::info!("配置更新完成");
         Ok(())
     }
-    
+
     /// 验证配置
     fn validate_config(&self, config: &AppConfig) -> Result<()> {
         if config.window.width < 400 || config.window.height < 300 {
             return Err(anyhow!("窗口尺寸过小"));
         }
-        
+
         if config.gamepad.max_controllers == 0 || config.gamepad.max_controllers > 8 {
             return Err(anyhow!("游戏手柄数量配置错误"));
         }
-        
+
         if config.gamepad.deadzone_inner >= config.gamepad.deadzone_outer {
             return Err(anyhow!("死区配置错误"));
         }
-        
+
         if config.performance.target_fps < 30 || config.performance.target_fps > 300 {
             return Err(anyhow!("目标帧率配置错误"));
         }
-        
+
         Ok(())
     }
-    
+
     /// 获取性能指标
     pub fn get_performance_metrics(&self) -> PerformanceMetrics {
         PerformanceMetrics {
