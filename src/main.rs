@@ -1,26 +1,22 @@
 //! Slint Gamepad Tool - 高性能原生游戏手柄测试工具
 //!
-//! 这是一个使用Slint框架构建的高性能游戏手柄测试应用，
-//! 专为解决Webview性能瓶颈而设计。
+//! 启动流程：
+//! 1. 解析命令行（--backend 运行时切换 gilrs/xinput）
+//! 2. 加载配置（config.toml）
+//! 3. 创建输入后端 → GamepadManager → 启动采集线程
+//! 4. Slint UI 事件循环（16ms 只读快照）
 
 use clap::Parser;
 use env_logger::{Builder, Env};
 use log::{info, warn};
-use std::cell::RefCell;
 use std::error::Error;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-mod core;
-mod gamepad;
-mod gamepad_xinput;
-mod types;
-mod ui;
-
-use crate::gamepad::GamepadManager;
-use crate::gamepad_xinput::XInputManager;
-use crate::ui::MainWindowController;
-use core::GamepadTool;
+use slint_gamepad_tool::backend::{create_backend, BackendKind, InputBackend};
+use slint_gamepad_tool::gamepad::GamepadManager;
+use slint_gamepad_tool::types::BackendEvent;
+use slint_gamepad_tool::ui::MainWindowController;
+use slint_gamepad_tool::GamepadTool;
 
 /// 命令行参数
 #[derive(Parser, Debug)]
@@ -39,9 +35,13 @@ struct Args {
     #[arg(short = 'v', long)]
     verbose: bool,
 
-    /// 启用调试模式（虚拟手柄）
+    /// 启用调试模式（虚拟手柄，需 --features debug_virtual_pad）
     #[arg(short = 'd', long)]
     debug: bool,
+
+    /// 输入后端：gilrs（默认，WGI）/ xinput
+    #[arg(short = 'b', long, default_value = "gilrs")]
+    backend: String,
 
     /// 配置文件路径
     #[arg(short = 'c', long, default_value = "config.toml")]
@@ -53,75 +53,96 @@ fn main() -> Result<(), Box<dyn Error>> {
     let env = Env::default().filter_or("RUST_LOG", "info");
     Builder::from_env(env).format_timestamp_millis().init();
 
-    info!("启动 Slint Gamepad Tool v1.0.0");
+    info!("启动 Slint Gamepad Tool v{}", slint_gamepad_tool::VERSION);
 
     // 解析命令行参数
     let args = Args::parse();
-
     if args.verbose {
         info!("命令行参数: {:?}", args);
     }
 
-    // 创建游戏手柄工具实例
-    let mut tool = GamepadTool::new(args.config)?;
+    // 加载配置
+    let tool = GamepadTool::new(args.config.clone())?;
+    info!(
+        "配置已加载: backend={} target_fps={}",
+        tool.config().gamepad.backend,
+        tool.config().performance.target_fps
+    );
 
-    // 初始化游戏手柄系统
-    tool.initialize()?;
+    // 确定后端类型：命令行 > 配置文件 > 默认 gilrs
+    let kind = BackendKind::parse(&args.backend)
+        .or_else(|| BackendKind::parse(&tool.config().gamepad.backend))
+        .unwrap_or(BackendKind::Gilrs);
+    info!(
+        "输入后端: {} ({})",
+        kind.as_str(),
+        if kind == BackendKind::Gilrs {
+            "WGI"
+        } else {
+            "XInput"
+        }
+    );
 
-    info!("游戏手柄系统初始化完成");
-
-    // Prepare the native gamepad manager and wire it up to XInput
-    let mut gamepad_manager = GamepadManager::new(4)?;
+    // 创建后端 + 管理器 + 采集线程
     let mut startup_error: Option<String> = None;
+    let mut manager = match create_backend(kind, args.debug) {
+        Ok(backend) => GamepadManager::new(backend).unwrap_or_else(|e| {
+            let msg = format!("游戏手柄管理器创建失败: {e}");
+            warn!("{msg}");
+            startup_error = Some(msg);
+            GamepadManager::new(Box::new(UnavailableBackend)).expect("兜底管理器")
+        }),
+        Err(e) => {
+            let msg = format!("后端创建失败（{}）: {e}", kind.as_str());
+            warn!("{msg}");
+            startup_error = Some(msg);
+            GamepadManager::new(Box::new(UnavailableBackend)).expect("兜底管理器")
+        }
+    };
 
-    match XInputManager::new() {
-        Ok(manager) => {
-            let manager = Arc::new(manager);
-            match gamepad_manager.bind_xinput(manager.clone()) {
-                Ok(()) => {
-                    if let Err(err) = gamepad_manager.initialize() {
-                        warn!("Failed to initialize gamepad manager: {err:?}");
-                        startup_error =
-                            Some(format!("Unable to initialize gamepad manager: {err}"));
-                    } else {
-                        info!("XInput manager initialized");
-                        info!("Gamepad manager is ready");
-                    }
-                }
-                Err(err) => {
-                    warn!("XInput initialization failed: {err:?}");
-                    startup_error = Some(format!("XInput initialization failed: {err}"));
-                }
-            }
-        }
-        Err(err) => {
-            warn!("Unable to create XInput manager: {err:?}");
-            startup_error = Some(format!("Unable to create XInput manager: {err}"));
-        }
+    if let Err(e) = manager.start() {
+        let msg = format!("采集线程启动失败: {e}");
+        warn!("{msg}");
+        startup_error = Some(msg);
+    } else {
+        info!("采集线程已启动（后端: {}）", manager.backend_name());
     }
 
-    let gamepad_manager_rc = Rc::new(RefCell::new(gamepad_manager));
+    let manager_shared = Arc::new(RwLock::new(manager));
 
     // 创建并运行主窗口
     let mut window = MainWindowController::new(args.width, args.height)?;
+    window.bind_gamepad_manager(manager_shared.clone());
 
-    // 绑定游戏手柄管理器到UI
-    window.bind_gamepad_manager(gamepad_manager_rc.clone());
     if let Some(message) = startup_error {
         window.set_startup_error(message);
     } else {
         window.clear_error_state();
     }
 
-    // 设置应用配置
     window.set_debug_mode(args.debug);
     window.set_verbose_logging(args.verbose);
 
-    info!("准备启动UI事件循环...");
+    info!("准备启动 UI 事件循环...");
+    window.run_with_tool()?;
 
-    // 启动UI事件循环
-    window.run_with_tool(tool)?;
+    // 停止采集线程
+    if let Ok(mut m) = manager_shared.write() {
+        m.stop();
+    }
 
     info!("应用正常退出");
     Ok(())
+}
+
+/// 空后端（后端创建失败时兜底，UI 显示错误状态）
+struct UnavailableBackend;
+
+impl InputBackend for UnavailableBackend {
+    fn name(&self) -> &'static str {
+        "unavailable"
+    }
+    fn poll_events(&mut self, _out: &mut Vec<BackendEvent>) -> anyhow::Result<()> {
+        Ok(())
+    }
 }

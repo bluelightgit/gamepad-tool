@@ -1,0 +1,74 @@
+//! 输入后端抽象层
+//!
+//! `InputBackend` 统一事件模型（`BackendEvent`），后端之间可运行时切换：
+//! - `GilrsBackend`（默认）：gilrs 0.11，Windows 上走 WGI（Windows.Gaming.Input），
+//!   支持 PS/Switch 等非 Xbox 设备（RawGameController + SDL 映射）
+//! - `XInputBackend`：windows-rs XInput，仅 XInput 兼容设备，最多 4 槽位（保留用于对比/兼容）
+//!
+//! 事件语义：**只在值变化时产生事件**（静止 = 无事件），与统计模块的"只记录运动点"设计一致。
+
+pub mod gilrs_backend;
+pub mod xinput_backend;
+
+use crate::types::BackendEvent;
+use anyhow::Result;
+
+/// 后端类型（运行时切换）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendKind {
+    /// gilrs（默认，Windows 上 WGI）
+    Gilrs,
+    /// XInput
+    XInput,
+}
+
+impl BackendKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BackendKind::Gilrs => "gilrs",
+            BackendKind::XInput => "xinput",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "gilrs" | "wgi" => Some(BackendKind::Gilrs),
+            "xinput" => Some(BackendKind::XInput),
+            _ => None,
+        }
+    }
+}
+
+/// 输入后端接口
+///
+/// 实现要求：
+/// - 线程安全：`poll_events` 会在采集线程被独占调用
+/// - 事件只在值变化时产生
+/// - 失败时返回 Err，由采集线程记录日志并继续（不崩溃）
+pub trait InputBackend: Send {
+    /// 后端名称（显示用）
+    fn name(&self) -> &'static str;
+
+    /// 拉取本周期的事件（追加到 out）
+    fn poll_events(&mut self, out: &mut Vec<BackendEvent>) -> Result<()>;
+
+    /// 后端上报率 Hz（轮询型后端如 XInput 可提供；事件驱动后端返回 None，
+    /// 此时 drop_rate 等依赖"期望采样数"的指标不可计算）
+    fn report_rate_hz(&self) -> Option<f64> {
+        None
+    }
+
+    /// 取出当前报告率估算并重置窗口（供采集线程定期调用；默认与 report_rate_hz 相同）
+    fn take_report_rate(&mut self) -> Option<f64> {
+        self.report_rate_hz()
+    }
+}
+
+/// 创建后端实例
+pub fn create_backend(kind: BackendKind, debug_virtual: bool) -> Result<Box<dyn InputBackend>> {
+    match kind {
+        BackendKind::Gilrs => Ok(Box::new(gilrs_backend::GilrsBackend::new()?)),
+        BackendKind::XInput => Ok(Box::new(xinput_backend::XInputBackend::new(debug_virtual)?)),
+    }
+}
+

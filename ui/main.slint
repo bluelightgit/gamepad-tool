@@ -1,9 +1,11 @@
-// Slint Gamepad Tool - 完整功能UI界面
-// 基于原Tauri项目的设计
+// Slint Gamepad Tool - 主界面
+// 仿照原 Tauri 前端（RefactoredGamepadTestPage.vue）的布局与交互：
+// 手柄卡片行 / 摇杆可视化(轨迹+死区) / 16 按钮网格 / 6 项性能统计 / 设置面板
 
 import { Button, VerticalBox, HorizontalBox, ScrollView, CheckBox, Slider } from "std-widgets.slint";
 
-// 数据结构定义
+// ---------- 数据结构 ----------
+
 export struct ButtonStateData {
     is-pressed: bool,
     value: float,
@@ -11,6 +13,11 @@ export struct ButtonStateData {
 }
 
 export struct JoystickPosition {
+    x: float,
+    y: float,
+}
+
+export struct HistoryPoint {
     x: float,
     y: float,
 }
@@ -25,63 +32,85 @@ export struct GamepadInfo {
 export struct PerformanceData {
     fps: float,
     memory-mb: float,
-    polling-rate: float,
-    latency-ms: float,
+    rate-avg: float,
+    rate-min: float,
+    rate-max: float,
+    avg-interval-ms: float,
+    error-l: float,
+    error-r: float,
+    sample-hz: float,
+    drop-rate: float,
+    coverage-l: float,
+    coverage-r: float,
+    circle-samples-l: int,
+    circle-samples-r: int,
 }
 
-// 全局主题
+// ---------- 主题 ----------
+
 export global AppTheme {
     out property <color> primary-color: #2563eb;
     out property <color> success-color: #10b981;
     out property <color> warning-color: #f59e0b;
     out property <color> danger-color: #ef4444;
     out property <color> background-dark: #1e1e1e;
-    out property <color> surface-dark: #374151;
-    out property <color> surface-light: #4b5563;
+    out property <color> surface-dark: #2d2d2d;
+    out property <color> surface-light: #3d3d3d;
     out property <color> text-primary: #ffffff;
     out property <color> text-secondary: #94a3b8;
-    out property <color> border-color: #6b7280;
+    out property <color> border-color: #555555;
 }
 
-// 卡片容器组件
+// ---------- 通用组件 ----------
+
 component Card inherits Rectangle {
     in property <string> title: "";
     background: AppTheme.surface-dark;
-    border-radius: 12px;
-    
+    border-radius: 10px;
+
     VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
-        
+        padding: 12px;
+        spacing: 10px;
+
         Text {
             text: title;
-            font-size: 16px;
+            font-size: 14px;
             font-weight: 700;
             color: AppTheme.text-primary;
         }
-        
+
         @children
     }
 }
 
-// 按钮组件
-component GamepadButton inherits Rectangle {
+// 手柄按键（带模拟量进度条）
+component PadButton inherits Rectangle {
     in property <string> label: "";
     in property <bool> is-pressed: false;
-    in property <float> press-value: 0.0;
-    
-    width: 60px;
-    height: 40px;
+    in property <float> value: 0.0;
+
+    width: 64px;
+    height: 48px;
     border-radius: 8px;
     background: is-pressed ? AppTheme.primary-color : AppTheme.surface-light;
     border-width: 2px;
     border-color: is-pressed ? AppTheme.primary-color.brighter(50%) : AppTheme.border-color;
-    
-    animate background, border-color { duration: 100ms; }
-    
+    clip: true;
+
+    animate background, border-color { duration: 80ms; }
+
+    // 模拟量进度条（LT/RT 等）
+    Rectangle {
+        x: 0;
+        y: parent.height - parent.height * value;
+        width: parent.width;
+        height: parent.height * value;
+        background: is-pressed ? AppTheme.success-color.transparentize(35%) : AppTheme.warning-color.transparentize(60%);
+    }
+
     Text {
         text: label;
-        font-size: 14px;
+        font-size: 13px;
         font-weight: 700;
         color: is-pressed ? AppTheme.text-primary : AppTheme.text-secondary;
         horizontal-alignment: center;
@@ -89,19 +118,15 @@ component GamepadButton inherits Rectangle {
     }
 }
 
-// 摇杆可视化组件
-
-// ��ʾӦ�ó����Ϣ
+// 状态横幅
 component StatusBanner inherits Rectangle {
     in property <string> status-text: "";
     in property <color> status-color: AppTheme.surface-light;
     in property <color> status-text-color: AppTheme.text-primary;
 
-    height: 40px;
+    height: 36px;
     border-radius: 8px;
     background: status-color;
-    border-width: 1px;
-    border-color: AppTheme.border-color;
 
     Text {
         text: status-text;
@@ -112,80 +137,130 @@ component StatusBanner inherits Rectangle {
     }
 }
 
+// 摇杆可视化：轨迹 + 死区圈 + 十字线 + 读数
 component JoystickVisualizer inherits Rectangle {
     in property <JoystickPosition> position: { x: 0, y: 0 };
+    in property <[HistoryPoint]> trail: [];
+    in property <float> inner-deadzone: 0.05;
+    in property <float> outer-deadzone: 1.0;
     in property <string> label: "Stick";
-    
-    width: 200px;
-    height: 220px;
-    
+
+    width: 230px;
+    height: 280px;
+
     VerticalLayout {
-        spacing: 8px;
-        
+        spacing: 6px;
+
         Text {
             text: label;
             font-size: 12px;
             color: AppTheme.text-secondary;
             horizontal-alignment: center;
         }
-        
+
         Rectangle {
-            width: 180px;
-            height: 180px;
-            border-radius: 90px;
+            width: 210px;
+            height: 210px;
+            border-radius: 105px;
             background: AppTheme.surface-light;
             border-width: 2px;
             border-color: AppTheme.border-color;
-            
+
+            // 网格背景（4x4）
+            for i in [1, 2, 3]: Rectangle {
+                x: parent.width * i / 4;
+                width: 1px;
+                height: parent.height;
+                background: AppTheme.border-color.transparentize(70%);
+            }
+            for i in [1, 2, 3]: Rectangle {
+                y: parent.height * i / 4;
+                width: parent.width;
+                height: 1px;
+                background: AppTheme.border-color.transparentize(70%);
+            }
+
             // 中心十字线
             Rectangle {
-                x: parent.width / 2 - 1px;
-                width: 2px;
+                x: parent.width / 2 - 0.5px;
+                width: 1px;
                 height: parent.height;
-                background: AppTheme.border-color.transparentize(50%);
+                background: AppTheme.text-secondary.transparentize(60%);
             }
             Rectangle {
-                y: parent.height / 2 - 1px;
+                y: parent.height / 2 - 0.5px;
                 width: parent.width;
-                height: 2px;
-                background: AppTheme.border-color.transparentize(50%);
+                height: 1px;
+                background: AppTheme.text-secondary.transparentize(60%);
             }
-            
-            // 当前位置指示器
+
+            // 内死区圈
             Rectangle {
-                x: (position.x + 1) * parent.width / 2 - 8px;
-                y: (position.y + 1) * parent.height / 2 - 8px;
-                width: 16px;
-                height: 16px;
-                border-radius: 8px;
-                background: AppTheme.success-color;
-                border-width: 3px;
-                border-color: AppTheme.text-primary;
-            }
-            
-            // 死区圆圈
-            Rectangle {
-                x: parent.width / 2 - 18px;
-                y: parent.height / 2 - 18px;
-                width: 36px;
-                height: 36px;
-                border-radius: 18px;
+                x: parent.width / 2 - parent.width * inner-deadzone / 2;
+                y: parent.height / 2 - parent.height * inner-deadzone / 2;
+                width: parent.width * inner-deadzone;
+                height: parent.height * inner-deadzone;
+                border-radius: parent.width * inner-deadzone / 2;
                 border-width: 1px;
                 border-color: AppTheme.warning-color.transparentize(50%);
             }
+
+            // 外死区圈（上限）
+            Rectangle {
+                x: parent.width / 2 - parent.width * outer-deadzone / 2;
+                y: parent.height / 2 - parent.height * outer-deadzone / 2;
+                width: parent.width * outer-deadzone;
+                height: parent.height * outer-deadzone;
+                border-radius: parent.width * outer-deadzone / 2;
+                border-width: 1px;
+                border-color: AppTheme.danger-color.transparentize(60%);
+            }
+
+            // 外圈
+            Rectangle {
+                x: 4px;
+                y: 4px;
+                width: parent.width - 8px;
+                height: parent.height - 8px;
+                border-radius: (parent.width - 8px) / 2;
+                border-width: 1px;
+                border-color: AppTheme.border-color.transparentize(50%);
+            }
+
+            // 历史轨迹（点带 + 尾部渐隐；Slint 1.14 Path 不支持动态命令，用点阵近似）
+            for t[index] in trail: Rectangle {
+                x: parent.width / 2 + t.x * parent.width / 2 - 1.5px;
+                y: parent.height / 2 - t.y * parent.height / 2 - 1.5px;
+                width: 3px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: AppTheme.success-color.transparentize(30% + 60% * index / Math.max(trail.length, 1));
+            }
+
+            // 当前位置指示器
+            Rectangle {
+                x: parent.width / 2 + position.x * parent.width / 2 - 7px;
+                y: parent.height / 2 - position.y * parent.height / 2 - 7px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: AppTheme.success-color;
+                border-width: 2px;
+                border-color: AppTheme.text-primary;
+            }
         }
-        
+
         HorizontalLayout {
-            spacing: 16px;
+            spacing: 14px;
             alignment: center;
-            
+
             Text {
-                text: "X: " + Math.round(position.x * 100) / 100;
+                text: "X: " + Math.round(position.x * 1000) / 1000;
                 font-size: 11px;
                 color: AppTheme.text-secondary;
             }
             Text {
-                text: "Y: " + Math.round(position.y * 100) / 100;
+                text: "Y: " + Math.round(position.y * 1000) / 1000;
                 font-size: 11px;
                 color: AppTheme.text-secondary;
             }
@@ -194,31 +269,29 @@ component JoystickVisualizer inherits Rectangle {
 }
 
 // 性能指标卡片
-component PerformanceCard inherits Rectangle {
+component StatCard inherits Rectangle {
     in property <string> label: "";
-    in property <string> value: "";
+    in property <string> value: "--";
     in property <color> value-color: AppTheme.success-color;
-    
-    width: 140px;
-    height: 80px;
+
     background: AppTheme.surface-light;
     border-radius: 8px;
-    
+
     VerticalLayout {
-        padding: 12px;
-        spacing: 4px;
+        padding: 8px;
+        spacing: 2px;
         alignment: center;
-        
+
         Text {
             text: label;
-            font-size: 12px;
+            font-size: 11px;
             color: AppTheme.text-secondary;
             horizontal-alignment: center;
         }
-        
+
         Text {
             text: value;
-            font-size: 20px;
+            font-size: 16px;
             font-weight: 700;
             color: value-color;
             horizontal-alignment: center;
@@ -226,176 +299,217 @@ component PerformanceCard inherits Rectangle {
     }
 }
 
-// 主窗口
+// ---------- 主窗口 ----------
+
 export component MainWindow inherits Window {
-    title: "Slint Gamepad Tool";
+    title: "Gamepad Tool";
     preferred-width: 1200px;
     preferred-height: 800px;
     background: AppTheme.background-dark;
-    
-    // 数据属性
-    in-out property <[GamepadInfo]> gamepads: [
-        { id: 0, name: "Xbox Controller", is-connected: true, battery-level: 75 },
-    ];
-    
+
+    // ---- 数据属性 ----
+    in-out property <[GamepadInfo]> gamepads: [];
     in-out property <int> active-gamepad-id: 0;
     in-out property <JoystickPosition> left-stick: { x: 0.0, y: 0.0 };
     in-out property <JoystickPosition> right-stick: { x: 0.0, y: 0.0 };
-    
+    in-out property <[HistoryPoint]> left-trail: [];
+    in-out property <[HistoryPoint]> right-trail: [];
+
+    in-out property <[ButtonStateData]> buttons: [
+        { label: "A", is-pressed: false, value: 0 }, { label: "B", is-pressed: false, value: 0 },
+        { label: "X", is-pressed: false, value: 0 }, { label: "Y", is-pressed: false, value: 0 },
+        { label: "LB", is-pressed: false, value: 0 }, { label: "RB", is-pressed: false, value: 0 },
+        { label: "LT", is-pressed: false, value: 0 }, { label: "RT", is-pressed: false, value: 0 },
+        { label: "Back", is-pressed: false, value: 0 }, { label: "Start", is-pressed: false, value: 0 },
+        { label: "L3", is-pressed: false, value: 0 }, { label: "R3", is-pressed: false, value: 0 },
+        { label: "↑", is-pressed: false, value: 0 }, { label: "↓", is-pressed: false, value: 0 },
+        { label: "←", is-pressed: false, value: 0 }, { label: "→", is-pressed: false, value: 0 },
+    ];
+
+    in-out property <PerformanceData> performance: {
+        fps: 0.0, memory-mb: 0.0, rate-avg: 0.0, rate-min: 0.0, rate-max: 0.0,
+        avg-interval-ms: 0.0, error-l: -1.0, error-r: -1.0, sample-hz: 0.0, drop-rate: -1.0,
+        coverage-l: 0.0, coverage-r: 0.0, circle-samples-l: 0, circle-samples-r: 0,
+    };
+
     in-out property <bool> is-initializing: true;
     in-out property <bool> has-error: false;
     in-out property <string> error-message: "";
+    in-out property <bool> has-gamepad: false;
+    in-out property <string> backend-name: "";
 
-    in-out property <[ButtonStateData]> buttons: [
-        { label: "A", is-pressed: false, value: 0 },
-        { label: "B", is-pressed: false, value: 0 },
-        { label: "X", is-pressed: false, value: 0 },
-        { label: "Y", is-pressed: false, value: 0 },
-        { label: "LB", is-pressed: false, value: 0 },
-        { label: "RB", is-pressed: false, value: 0 },
-        { label: "LT", is-pressed: false, value: 0 },
-        { label: "RT", is-pressed: false, value: 0 },
-    ];
-    
-    in-out property <PerformanceData> performance: {
-        fps: 120.0,
-        memory-mb: 42.5,
-        polling-rate: 125.0,
-        latency-ms: 8.1,
-    };
-    
+    // 设置（P3 完善；此处已接线回调）
+    in-out property <int> frame-rate: 120;
+    in-out property <int> log-size: 2000;
+    in-out property <float> inner-deadzone: 0.05;
+    in-out property <float> outer-deadzone: 1.0;
+    in-out property <bool> record-log: false;
+    in-out property <bool> settings-open: false;
+
+    // ---- 回调 ----
     callback switch-gamepad(int);
-    
+    callback clear-history();
+    callback set-frame-rate(int);
+    callback set-log-size(int);
+    callback set-inner-deadzone(float);
+    callback set-outer-deadzone(float);
+    callback toggle-record-log(bool);
+
     VerticalBox {
         padding: 0px;
-        
-        // 顶部标题栏
+        spacing: 0px;
+
+        // 顶部工具栏
         Rectangle {
-            height: 60px;
+            height: 54px;
             background: AppTheme.primary-color;
-            
+
             HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
-                spacing: 16px;
-                
+                padding-left: 20px;
+                padding-right: 16px;
+                spacing: 12px;
+
                 Text {
-                    text: "🎮 Slint Gamepad Tool";
-                    font-size: 24px;
+                    text: "🎮 Gamepad Tool";
+                    font-size: 20px;
                     font-weight: 700;
                     color: AppTheme.text-primary;
                     vertical-alignment: center;
                 }
-                
+
+                Text {
+                    text: backend-name;
+                    font-size: 11px;
+                    color: AppTheme.text-primary.transparentize(25%);
+                    vertical-alignment: center;
+                }
+
                 Rectangle { horizontal-stretch: 1; }
-                
-                HorizontalLayout {
-                    spacing: 20px;
-                    
+
+                Text {
+                    text: "FPS " + Math.round(performance.fps);
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: AppTheme.text-primary;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: Math.round(performance.memory-mb * 10) / 10 + " MB";
+                    font-size: 13px;
+                    color: AppTheme.text-primary;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: Math.round(performance.rate-avg) + " Hz";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: AppTheme.success-color;
+                    vertical-alignment: center;
+                }
+
+                // 设置按钮
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 17px;
+                    background: AppTheme.text-primary.transparentize(80%);
+
                     Text {
-                        text: "FPS: " + Math.round(performance.fps);
-                        font-size: 14px;
-                        font-weight: 600;
+                        text: "⚙";
+                        font-size: 18px;
+                        width: parent.width;
+                        height: parent.height;
                         color: AppTheme.text-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
-                    
-                    Text {
-                        text: Math.round(performance.memory-mb * 10) / 10 + " MB";
-                        font-size: 14px;
-                        color: AppTheme.text-primary;
-                    }
-                    
-                    Text {
-                        text: Math.round(performance.polling-rate) + " Hz";
-                        font-size: 14px;
-                        font-weight: 600;
-                        color: AppTheme.success-color;
+
+                    TouchArea {
+                        clicked => { settings-popup.show(); }
                     }
                 }
             }
         }
-        
-        // 主内容区域
+
+        // 状态横幅
         if is-initializing: StatusBanner {
-            status-text: "Initializing gamepad system...";
+            status-text: "正在初始化手柄系统...";
             status-color: AppTheme.surface-light;
-            status-text-color: AppTheme.text-primary;
         }
         if has-error: StatusBanner {
             status-text: error-message;
             status-color: AppTheme.danger-color;
+        }
+        if !has-gamepad && !is-initializing && !has-error: StatusBanner {
+            status-text: "未检测到手柄 - 请连接手柄，或检查输入后端";
+            status-color: AppTheme.warning-color.transparentize(30%);
             status-text-color: AppTheme.text-primary;
         }
 
         ScrollView {
             VerticalLayout {
-                padding: 20px;
-                spacing: 20px;
-                
-                // 手柄选择卡片
+                padding: 16px;
+                spacing: 14px;
+
+                // 手柄选择卡片行
                 Card {
-                    title: "🎯 游戏手柄";
-                    
+                    title: "游戏手柄";
+
                     HorizontalLayout {
-                        spacing: 12px;
-                        
+                        spacing: 10px;
+
                         for gamepad[index] in gamepads: Rectangle {
-                            width: 180px;
-                            height: 100px;
+                            width: 175px;
+                            height: 84px;
                             border-radius: 8px;
-                            background: gamepad.is-connected ? 
-                                (active-gamepad-id == gamepad.id ? AppTheme.primary-color : AppTheme.surface-light) : 
-                                AppTheme.surface-light.transparentize(50%);
+                            background: gamepad.is-connected ?
+                                (active-gamepad-id == gamepad.id ? AppTheme.primary-color : AppTheme.surface-light) :
+                                AppTheme.surface-light.transparentize(40%);
                             border-width: 2px;
                             border-color: active-gamepad-id == gamepad.id ? AppTheme.primary-color.brighter(30%) : AppTheme.border-color;
-                            
+
                             VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                
+                                padding: 10px;
+                                spacing: 5px;
+
                                 HorizontalLayout {
-                                    spacing: 8px;
-                                    
+                                    spacing: 6px;
                                     Rectangle {
-                                        width: 12px;
-                                        height: 12px;
-                                        border-radius: 6px;
+                                        width: 10px;
+                                        height: 10px;
+                                        border-radius: 5px;
                                         background: gamepad.is-connected ? AppTheme.success-color : AppTheme.danger-color;
                                     }
-                                    
                                     Text {
                                         text: "手柄 " + gamepad.id;
-                                        font-size: 14px;
+                                        font-size: 13px;
                                         font-weight: 600;
                                         color: AppTheme.text-primary;
                                     }
                                 }
-                                
+
                                 Text {
                                     text: gamepad.name;
                                     font-size: 11px;
                                     color: AppTheme.text-secondary;
                                     overflow: elide;
                                 }
-                                
-                                if gamepad.is-connected: HorizontalLayout {
-                                    spacing: 8px;
-                                    
+
+                                if gamepad.battery-level >= 0: HorizontalLayout {
+                                    spacing: 6px;
                                     Rectangle {
-                                        width: 60px;
-                                        height: 8px;
-                                        border-radius: 4px;
+                                        width: 56px;
+                                        height: 6px;
+                                        border-radius: 3px;
                                         background: AppTheme.surface-dark;
-                                        
                                         Rectangle {
                                             width: parent.width * gamepad.battery-level / 100;
                                             height: parent.height;
                                             border-radius: parent.border-radius;
-                                            background: gamepad.battery-level > 50 ? AppTheme.success-color : 
-                                                       gamepad.battery-level > 20 ? AppTheme.warning-color : AppTheme.danger-color;
+                                            background: gamepad.battery-level > 50 ? AppTheme.success-color :
+                                                gamepad.battery-level > 20 ? AppTheme.warning-color : AppTheme.danger-color;
                                         }
                                     }
-                                    
                                     Text {
                                         text: gamepad.battery-level + "%";
                                         font-size: 10px;
@@ -403,7 +517,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
-                            
+
                             TouchArea {
                                 clicked => {
                                     if gamepad.is-connected {
@@ -415,88 +529,263 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                
-                // 摇杆和按钮区域
+
+                // 摇杆 + 按钮
                 HorizontalLayout {
-                    spacing: 20px;
-                    
-                    // 左侧：摇杆可视化
+                    spacing: 14px;
+
+                    // 左：摇杆可视化
                     Card {
-                        title: "🕹️ 摇杆状态";
+                        title: "摇杆状态（轨迹 + 死区）";
                         horizontal-stretch: 1;
-                        
+
                         HorizontalLayout {
-                            spacing: 40px;
+                            spacing: 10px;
                             alignment: center;
-                            
+
                             JoystickVisualizer {
                                 label: "左摇杆";
                                 position: left-stick;
+                                trail: left-trail;
+                                inner-deadzone: inner-deadzone;
+                                outer-deadzone: outer-deadzone;
                             }
-                            
+
                             JoystickVisualizer {
                                 label: "右摇杆";
                                 position: right-stick;
+                                trail: right-trail;
+                                inner-deadzone: inner-deadzone;
+                                outer-deadzone: outer-deadzone;
                             }
                         }
                     }
-                    
-                    // 右侧：按钮状态
+
+                    // 右：按钮状态
                     Card {
-                        title: "🎮 按钮状态";
-                        
+                        title: "按钮状态";
+                        width: 320px;
+
                         GridLayout {
-                            spacing: 8px;
-                            padding: 8px;
-                            
+                            spacing: 6px;
+                            padding: 4px;
+
                             Row {
-                                GamepadButton { label: buttons[0].label; is-pressed: buttons[0].is-pressed; }
-                                GamepadButton { label: buttons[1].label; is-pressed: buttons[1].is-pressed; }
-                                GamepadButton { label: buttons[2].label; is-pressed: buttons[2].is-pressed; }
-                                GamepadButton { label: buttons[3].label; is-pressed: buttons[3].is-pressed; }
+                                PadButton { label: buttons[0].label; is-pressed: buttons[0].is-pressed; value: buttons[0].value; }
+                                PadButton { label: buttons[1].label; is-pressed: buttons[1].is-pressed; value: buttons[1].value; }
+                                PadButton { label: buttons[2].label; is-pressed: buttons[2].is-pressed; value: buttons[2].value; }
+                                PadButton { label: buttons[3].label; is-pressed: buttons[3].is-pressed; value: buttons[3].value; }
                             }
                             Row {
-                                GamepadButton { label: buttons[4].label; is-pressed: buttons[4].is-pressed; }
-                                GamepadButton { label: buttons[5].label; is-pressed: buttons[5].is-pressed; }
-                                GamepadButton { label: buttons[6].label; is-pressed: buttons[6].is-pressed; }
-                                GamepadButton { label: buttons[7].label; is-pressed: buttons[7].is-pressed; }
+                                PadButton { label: buttons[4].label; is-pressed: buttons[4].is-pressed; value: buttons[4].value; }
+                                PadButton { label: buttons[5].label; is-pressed: buttons[5].is-pressed; value: buttons[5].value; }
+                                PadButton { label: buttons[6].label; is-pressed: buttons[6].is-pressed; value: buttons[6].value; }
+                                PadButton { label: buttons[7].label; is-pressed: buttons[7].is-pressed; value: buttons[7].value; }
+                            }
+                            Row {
+                                PadButton { label: buttons[8].label; is-pressed: buttons[8].is-pressed; value: buttons[8].value; }
+                                PadButton { label: buttons[9].label; is-pressed: buttons[9].is-pressed; value: buttons[9].value; }
+                                PadButton { label: buttons[10].label; is-pressed: buttons[10].is-pressed; value: buttons[10].value; }
+                                PadButton { label: buttons[11].label; is-pressed: buttons[11].is-pressed; value: buttons[11].value; }
+                            }
+                            Row {
+                                PadButton { label: buttons[12].label; is-pressed: buttons[12].is-pressed; value: buttons[12].value; }
+                                PadButton { label: buttons[13].label; is-pressed: buttons[13].is-pressed; value: buttons[13].value; }
+                                PadButton { label: buttons[14].label; is-pressed: buttons[14].is-pressed; value: buttons[14].value; }
+                                PadButton { label: buttons[15].label; is-pressed: buttons[15].is-pressed; value: buttons[15].value; }
                             }
                         }
                     }
                 }
-                
-                // 性能监控
+
+                // 性能统计
                 Card {
-                    title: "📊 性能监控";
-                    
+                    title: "性能统计";
+
                     HorizontalLayout {
-                        spacing: 16px;
-                        
-                        PerformanceCard {
-                            label: "帧率";
-                            value: Math.round(performance.fps) + " fps";
-                            value-color: AppTheme.success-color;
+                        spacing: 10px;
+
+                        StatCard {
+                            label: "轮询率 (Avg)";
+                            value: performance.rate-avg > 0 ? Math.round(performance.rate-avg) + " Hz" : "--";
                         }
-                        
-                        PerformanceCard {
-                            label: "内存使用";
-                            value: Math.round(performance.memory-mb * 10) / 10 + " MB";
-                            value-color: AppTheme.text-secondary;
+                        StatCard {
+                            label: "轮询率 (Min)";
+                            value: performance.rate-min > 0 ? Math.round(performance.rate-min) + " Hz" : "--";
+                            value-color: AppTheme.warning-color;
                         }
-                        
-                        PerformanceCard {
-                            label: "轮询率";
-                            value: Math.round(performance.polling-rate) + " Hz";
-                            value-color: AppTheme.success-color;
-                        }
-                        
-                        PerformanceCard {
-                            label: "延迟";
-                            value: Math.round(performance.latency-ms * 10) / 10 + " ms";
+                        StatCard {
+                            label: "轮询率 (Max)";
+                            value: performance.rate-max > 0 ? Math.round(performance.rate-max) + " Hz" : "--";
                             value-color: AppTheme.primary-color;
                         }
+                        StatCard {
+                            label: "平均间隔";
+                            value: performance.avg-interval-ms > 0 ? Math.round(performance.avg-interval-ms * 10) / 10 + " ms" : "--";
+                            value-color: AppTheme.text-primary;
+                        }
+                        StatCard {
+                            label: "圆度误差 L";
+                            value: performance.error-l >= 0 ? Math.round(performance.error-l * 10000) / 100 + " %" : "--";
+                            value-color: performance.error-l > 0.15 ? AppTheme.danger-color : AppTheme.success-color;
+                        }
+                        StatCard {
+                            label: "圆度误差 R";
+                            value: performance.error-r >= 0 ? Math.round(performance.error-r * 10000) / 100 + " %" : "--";
+                            value-color: performance.error-r > 0.15 ? AppTheme.danger-color : AppTheme.success-color;
+                        }
+                        StatCard {
+                            label: "样本率";
+                            value: performance.sample-hz > 0 ? Math.round(performance.sample-hz) + " Hz" : "--";
+                            value-color: AppTheme.text-secondary;
+                        }
+                        StatCard {
+                            label: "覆盖 L/R";
+                            value: Math.round(performance.coverage-l * 100) + "/" + Math.round(performance.coverage-r * 100);
+                            value-color: AppTheme.text-secondary;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        StatCard {
+                            label: "丢帧率";
+                            value: performance.drop-rate >= 0 ? Math.round(performance.drop-rate * 10000) / 100 + " %" : "--";
+                            value-color: performance.drop-rate > 0.05 ? AppTheme.danger-color : AppTheme.success-color;
+                        }
+                        StatCard {
+                            label: "圆度样本 L";
+                            value: performance.circle-samples-l >= 30 ? "" + performance.circle-samples-l : performance.circle-samples-l + "/30";
+                            value-color: performance.circle-samples-l >= 30 ? AppTheme.success-color : AppTheme.warning-color;
+                        }
+                        StatCard {
+                            label: "圆度样本 R";
+                            value: performance.circle-samples-r >= 30 ? "" + performance.circle-samples-r : performance.circle-samples-r + "/30";
+                            value-color: performance.circle-samples-r >= 30 ? AppTheme.success-color : AppTheme.warning-color;
+                        }
+
+                        // 操作按钮
+                        Rectangle {
+                            width: 120px;
+                            height: 44px;
+                            border-radius: 8px;
+                            background: AppTheme.surface-light;
+
+                            Text {
+                                text: "🗑 清空历史";
+                                font-size: 13px;
+                                width: parent.width;
+                                height: parent.height;
+                                color: AppTheme.text-primary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                clicked => { clear-history(); }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 130px;
+                            height: 44px;
+                            border-radius: 8px;
+                            background: record-log ? AppTheme.success-color : AppTheme.surface-light;
+
+                            Text {
+                                text: record-log ? "● 记录中" : "○ 记录日志";
+                                font-size: 13px;
+                                width: parent.width;
+                                height: parent.height;
+                                color: AppTheme.text-primary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                clicked => { record-log = !record-log; toggle-record-log(record-log); }
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    // 设置面板
+    settings-popup := PopupWindow {
+        x: 380px;
+        y: 120px;
+        width: 360px;
+        height: 420px;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
+
+            Text {
+                text: "帧率";
+                font-size: 13px;
+                color: AppTheme.text-primary;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for fr in [30, 60, 120, 180]: Button {
+                    text: "" + fr;
+                    checked: frame-rate == fr;
+                    clicked => { frame-rate = fr; set-frame-rate(fr); }
+                }
+            }
+
+            Text {
+                text: "日志大小";
+                font-size: 13px;
+                color: AppTheme.text-primary;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for ls in [1000, 2000, 4000, 8000]: Button {
+                    text: "" + ls;
+                    checked: log-size == ls;
+                    clicked => { log-size = ls; set-log-size(ls); }
+                }
+            }
+
+            Text {
+                text: "内死区: " + Math.round(inner-deadzone * 100) / 100;
+                font-size: 13px;
+                color: AppTheme.text-primary;
+            }
+            Slider {
+                minimum: 0.0;
+                maximum: 0.5;
+                value: inner-deadzone;
+                changed(v) => {
+                    inner-deadzone = v;
+                    set-inner-deadzone(v);
+                }
+            }
+
+            Text {
+                text: "外死区: " + Math.round(outer-deadzone * 100) / 100;
+                font-size: 13px;
+                color: AppTheme.text-primary;
+            }
+            Slider {
+                minimum: 0.5;
+                maximum: 2.0;
+                value: outer-deadzone;
+                changed(v) => {
+                    outer-deadzone = v;
+                    set-outer-deadzone(v);
+                }
+            }
+
+            CheckBox {
+                text: "记录日志";
+                checked: record-log;
+                toggled => { record-log = self.checked; toggle-record-log(self.checked); }
             }
         }
     }

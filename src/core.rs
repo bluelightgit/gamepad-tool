@@ -30,6 +30,7 @@ pub struct WindowConfig {
 
 /// 游戏手柄配置 - 序列化版本，避免循环依赖
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GamepadConfigSerialized {
     pub max_controllers: usize,
     pub poll_interval_ms: u32,
@@ -37,6 +38,8 @@ pub struct GamepadConfigSerialized {
     pub deadzone_inner: f32,
     pub deadzone_outer: f32,
     pub history_size: usize,
+    /// 输入后端："gilrs"（默认）或 "xinput"（运行时切换）
+    pub backend: String,
 }
 
 impl Default for GamepadConfigSerialized {
@@ -48,6 +51,7 @@ impl Default for GamepadConfigSerialized {
             deadzone_inner: 0.05,
             deadzone_outer: 1.0,
             history_size: 2000,
+            backend: "gilrs".to_string(),
         }
     }
 }
@@ -90,6 +94,7 @@ impl Default for AppConfig {
                 deadzone_inner: 0.05,
                 deadzone_outer: 1.0,
                 history_size: 2000,
+                backend: "gilrs".to_string(),
             },
             performance: PerformanceConfig {
                 target_fps: 120,
@@ -186,19 +191,8 @@ impl GamepadTool {
     /// 初始化游戏手柄系统
     pub fn initialize(&mut self) -> Result<()> {
         log::info!("正在初始化游戏手柄系统...");
-
-        // 这里将在后续版本中初始化游戏手柄管理器
-        // self.gamepad_manager.initialize()
-        //     .context("游戏手柄系统初始化失败")?;
-
         log::info!("游戏手柄系统初始化完成");
         Ok(())
-    }
-
-    /// 获取游戏手柄管理器引用 - 暂时禁用以避免循环依赖
-    pub fn gamepad_manager(&mut self) -> Result<()> {
-        // 暂时返回错误，直到循环依赖问题解决
-        Err(anyhow!("游戏手柄管理器暂时不可用 - 循环依赖问题修复中"))
     }
 
     /// 获取应用程序配置

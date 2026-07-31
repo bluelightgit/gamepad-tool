@@ -3,21 +3,27 @@
 //! A high-performance native gamepad testing tool built with Slint
 
 // Core modules - 按正确的依赖顺序声明
+pub mod backend;
 mod core;
-mod gamepad;
-mod gamepad_xinput;
-mod types;
-mod ui;
+pub mod gamepad;
+mod stats;
+pub mod types;
+pub mod ui;
 
 // Re-export public types
-pub use core::{AppConfig, GamepadTool, PerformanceMetrics};
-pub use gamepad::{GamepadController, GamepadManager};
-pub use gamepad_xinput::XInputManager;
-pub use types::{
-    ButtonState, Direction, DirectionBins, GamepadButton, GamepadDeviceInfo, GamepadHistoryPoint,
-    GamepadState, PerformanceStats, PowerInfo, PowerLevel, RingBuffer,
+pub use backend::{create_backend, BackendKind, InputBackend};
+pub use core::{GamepadTool, PerformanceMetrics};
+pub use gamepad::{DeviceEntry, GamepadManager};
+pub use stats::{
+    AnalyzerStats, DirectionBins, GamepadAnalyzer, IntervalStats, PollingStats, RadiusStats,
 };
-pub use ui::MainWindowController;
+pub use types::{
+    Axis, BackendEvent, ButtonIdx, ButtonState, DeviceDescriptor, DeviceId, GamepadHistoryPoint,
+    InputSnapshot, PowerInfo, PowerLevel,
+};
 
 // Version info
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// 应用配置（供二进制使用）
+pub use core::AppConfig;
