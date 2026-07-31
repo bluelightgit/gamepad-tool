@@ -86,17 +86,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 创建后端 + 管理器 + 采集线程
     let mut startup_error: Option<String> = None;
     let mut manager = match create_backend(kind, args.debug) {
-        Ok(backend) => GamepadManager::new(backend).unwrap_or_else(|e| {
+        Ok(backend) => GamepadManager::new(backend, args.debug).unwrap_or_else(|e| {
             let msg = format!("游戏手柄管理器创建失败: {e}");
             warn!("{msg}");
             startup_error = Some(msg);
-            GamepadManager::new(Box::new(UnavailableBackend)).expect("兜底管理器")
+            GamepadManager::new(Box::new(UnavailableBackend), args.debug).expect("兜底管理器")
         }),
         Err(e) => {
             let msg = format!("后端创建失败（{}）: {e}", kind.as_str());
             warn!("{msg}");
             startup_error = Some(msg);
-            GamepadManager::new(Box::new(UnavailableBackend)).expect("兜底管理器")
+            GamepadManager::new(Box::new(UnavailableBackend), args.debug).expect("兜底管理器")
         }
     };
 

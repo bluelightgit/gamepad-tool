@@ -73,11 +73,15 @@ pub struct GamepadManager {
     /// "清空历史"请求队列（UI → 采集线程）
     clear_requests: Arc<Mutex<Vec<DeviceId>>>,
     backend_name: &'static str,
+    /// 记录日志开关（采集线程共享；关闭后停止轨迹/统计记录）
+    record_log: Arc<AtomicBool>,
+    /// 创建后端时是否启用虚拟调试手柄
+    debug_virtual: bool,
 }
 
 impl GamepadManager {
     /// 创建管理器（不启动采集线程，调用 start()）
-    pub fn new(backend: Box<dyn InputBackend + Send>) -> Result<Self> {
+    pub fn new(backend: Box<dyn InputBackend + Send>, debug_virtual: bool) -> Result<Self> {
         let backend_name = backend.name();
 
         Ok(Self {
@@ -88,6 +92,8 @@ impl GamepadManager {
             collector: None,
             clear_requests: Arc::new(Mutex::new(Vec::new())),
             backend_name,
+            record_log: Arc::new(AtomicBool::new(true)),
+            debug_virtual,
         })
     }
 
@@ -106,6 +112,7 @@ impl GamepadManager {
         let devices = self.devices.clone();
         let running = self.running.clone();
         let clear_requests = self.clear_requests.clone();
+        let record_log = self.record_log.clone();
 
         self.collector = Some(
             std::thread::Builder::new()
@@ -182,6 +189,26 @@ impl GamepadManager {
                             }
                         }
 
+                        // 记录日志开关同步：关闭时停止轨迹/统计记录并清空历史
+                        let recording = record_log.load(Ordering::Relaxed);
+                        for analyzer in analyzers.values_mut() {
+                            analyzer.set_recording(recording);
+                        }
+                        if !recording {
+                            let has_history =
+                                analyzers.values().any(|a| !a.history.is_empty());
+                            if has_history {
+                                for analyzer in analyzers.values_mut() {
+                                    analyzer.reset();
+                                }
+                                let mut map = devices.write().unwrap();
+                                for entry in map.values_mut() {
+                                    entry.history.clear();
+                                    entry.stats = Default::default();
+                                }
+                            }
+                        }
+
                         // 定期刷新后端动态报告率（真实报告率：WGI timestamp 率 / XInput packet 率）
                         if now.duration_since(last_rate_update) >= Duration::from_millis(500) {
                             let rate = backend.take_report_rate();
@@ -228,6 +255,32 @@ impl GamepadManager {
         if let Some(handle) = self.collector.take() {
             let _ = handle.join();
         }
+    }
+
+    /// 运行时切换输入后端（设置面板调用；UI 线程持写锁）
+    pub fn switch_backend(&mut self, kind: crate::backend::BackendKind) -> Result<()> {
+        info!("正在切换输入后端: {}", kind.as_str());
+        self.stop();
+        let backend = crate::backend::create_backend(kind, self.debug_virtual)?;
+        self.backend = backend;
+        self.backend_name = self.backend.name();
+        // 新旧后端设备不兼容，清空状态
+        self.devices.write().unwrap().clear();
+        self.active_device.store(0, Ordering::Relaxed);
+        self.start()?;
+        info!("输入后端已切换: {}", self.backend_name);
+        Ok(())
+    }
+
+    /// 记录日志开关（false = 停止轨迹/统计记录，实时状态照常）
+    pub fn set_record_log(&self, on: bool) {
+        self.record_log.store(on, Ordering::Relaxed);
+        info!("记录日志: {}", if on { "开" } else { "关" });
+    }
+
+    /// 当前记录状态
+    pub fn record_log(&self) -> bool {
+        self.record_log.load(Ordering::Relaxed)
     }
 
     /// 后端名称

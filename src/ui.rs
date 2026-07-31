@@ -79,6 +79,7 @@ impl UiState {
             let ids: HashSet<u32> = manager.device_ids().into_iter().collect();
             let has_gamepad = manager.has_devices();
             let active_entry = manager.active_entry();
+            let record_log = manager.record_log();
 
             // 设备列表 diff（在锁外更新模型，避免借用冲突）
             drop(manager);
@@ -86,7 +87,7 @@ impl UiState {
             window.set_has_gamepad(has_gamepad);
 
             if let Some(entry) = active_entry {
-                update_active_device(window, &entry, self.fps);
+                update_active_device(window, &entry, self.fps, record_log);
             } else {
                 // 无活跃设备：摇杆归零、轨迹清空
                 window.set_left_stick(JoystickPosition { x: 0.0, y: 0.0 });
@@ -149,7 +150,10 @@ impl UiState {
 }
 
 /// 更新活跃设备的实时数据（摇杆/按钮/轨迹/统计）
-fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32) {
+///
+/// record_log = false 时：实时状态（摇杆/按钮）照常，轨迹与统计卡清空
+/// （记录日志关闭 = 不再记录，实时显示仍可用）
+fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32, record_log: bool) {
     let s = &entry.snapshot;
 
     // 摇杆
@@ -178,18 +182,20 @@ fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32) {
         buttons.set_row_data(i, updated);
     }
 
-    // 轨迹（全量重建，200 点 × 16ms 开销可忽略）
+    // 轨迹（全量重建，200 点 × 16ms 开销可忽略；记录关闭时清空）
     let left = slint::VecModel::<HistoryPoint>::default();
     let right = slint::VecModel::<HistoryPoint>::default();
-    for p in &entry.history {
-        left.push(HistoryPoint {
-            x: p.position.0,
-            y: p.position.1,
-        });
-        right.push(HistoryPoint {
-            x: p.position.2,
-            y: p.position.3,
-        });
+    if record_log {
+        for p in &entry.history {
+            left.push(HistoryPoint {
+                x: p.position.0,
+                y: p.position.1,
+            });
+            right.push(HistoryPoint {
+                x: p.position.2,
+                y: p.position.3,
+            });
+        }
     }
     window.set_left_trail(Rc::new(left).into());
     window.set_right_trail(Rc::new(right).into());
@@ -203,18 +209,38 @@ fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32) {
     window.set_performance(PerformanceData {
         fps,
         memory_mb: 0.0, // TODO P4: 接入真实内存测量
-        rate_avg,
-        rate_min: interval.min_rate_hz.unwrap_or(0.0) as f32,
-        rate_max: interval.max_rate_hz.unwrap_or(0.0) as f32,
-        avg_interval_ms: interval.avg_interval_us.map(|v| v / 1000.0).unwrap_or(0.0) as f32,
-        error_l: st.left_circularity.map(|v| v as f32).unwrap_or(-1.0),
-        error_r: st.right_circularity.map(|v| v as f32).unwrap_or(-1.0),
-        sample_hz: st.data_hz.unwrap_or(0.0) as f32,
-        drop_rate: st.drop_rate.map(|v| v as f32).unwrap_or(-1.0),
-        coverage_l: st.left_coverage,
-        coverage_r: st.right_coverage,
-        circle_samples_l: st.left_circle_samples as i32,
-        circle_samples_r: st.right_circle_samples as i32,
+        rate_avg: if record_log { rate_avg } else { 0.0 },
+        rate_min: if record_log {
+            interval.min_rate_hz.unwrap_or(0.0) as f32
+        } else {
+            0.0
+        },
+        rate_max: if record_log {
+            interval.max_rate_hz.unwrap_or(0.0) as f32
+        } else {
+            0.0
+        },
+        avg_interval_ms: if record_log {
+            interval.avg_interval_us.map(|v| v / 1000.0).unwrap_or(0.0) as f32
+        } else {
+            0.0
+        },
+        error_l: if record_log {
+            st.left_circularity.map(|v| v as f32).unwrap_or(-1.0)
+        } else {
+            -1.0
+        },
+        error_r: if record_log {
+            st.right_circularity.map(|v| v as f32).unwrap_or(-1.0)
+        } else {
+            -1.0
+        },
+        sample_hz: if record_log { st.data_hz.unwrap_or(0.0) as f32 } else { 0.0 },
+        drop_rate: if record_log { st.drop_rate.map(|v| v as f32).unwrap_or(-1.0) } else { -1.0 },
+        coverage_l: if record_log { st.left_coverage } else { 0.0 },
+        coverage_r: if record_log { st.right_coverage } else { 0.0 },
+        circle_samples_l: if record_log { st.left_circle_samples as i32 } else { 0 },
+        circle_samples_r: if record_log { st.right_circle_samples as i32 } else { 0 },
     });
 }
 
@@ -358,6 +384,32 @@ impl MainWindowController {
             }
         });
 
+        // 运行时切换输入后端（wgi/gilrs/xinput）
+        self.window.on_switch_backend({
+            let state = state.clone();
+            let win = self.window.as_weak();
+            move |name| {
+                let Some(kind) = crate::backend::BackendKind::parse(&name) else {
+                    warn!("未知后端: {name}");
+                    return;
+                };
+                info!("请求切换后端: {kind:?}");
+                if let Some(m) = &state.borrow().manager {
+                    if let Ok(mut gm) = m.write() {
+                        match gm.switch_backend(kind) {
+                            Ok(()) => {
+                                info!("后端已切换为: {}", gm.backend_name());
+                                if let Some(w) = win.upgrade() {
+                                    w.set_backend_name(SharedString::from(gm.backend_name()));
+                                }
+                            }
+                            Err(e) => warn!("后端切换失败: {e}"),
+                        }
+                    }
+                }
+            }
+        });
+
         // 设置回调（P3：持久化到 config.toml；帧率同时生效重启刷新 timer）
         self.window.on_set_frame_rate({
             let state = state.clone();
@@ -402,8 +454,16 @@ impl MainWindowController {
                 }
             }
         });
-        self.window
-            .on_toggle_record_log(|on| info!("记录日志: {}", on));
+        self.window.on_toggle_record_log({
+            let state = state.clone();
+            move |on| {
+                if let Some(m) = &state.borrow().manager {
+                    if let Ok(gm) = m.read() {
+                        gm.set_record_log(on);
+                    }
+                }
+            }
+        });
     }
 
     /// 主循环：运行 Slint 事件循环

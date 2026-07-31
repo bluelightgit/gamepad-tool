@@ -23,6 +23,7 @@ windows = { version = "0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
     "Gaming_Input",
     "Devices_Power",
+    "System_Power",
     "Foundation",
     "Foundation_Collections",
 ]}

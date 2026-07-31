@@ -394,6 +394,8 @@ pub struct GamepadAnalyzer {
     window_start: Instant,
     window_events: u64,
     sectors: usize,
+    /// 记录日志开关（false = 只更新实时快照）
+    recording: bool,
 }
 
 impl GamepadAnalyzer {
@@ -411,11 +413,20 @@ impl GamepadAnalyzer {
             window_start: Instant::now(),
             window_events: 0,
             sectors,
+            recording: true,
         }
     }
 
     /// 处理一个后端事件（now 为本批事件的统一到达时刻）
     pub fn on_event(&mut self, event: &BackendEvent, now: Instant) {
+        // 快照更新（实时状态：记录日志关闭时也保持）
+        self.apply_snapshot(event, now);
+
+        // 记录日志关闭：不更新统计/轨迹
+        if !self.recording {
+            return;
+        }
+
         // 事件间隔统计（仅记录 >0 的间隔，同批事件间隔为 0 自动丢弃）
         if let Some(last) = self.last_event_time {
             let dt_us = now.duration_since(last).as_micros() as f64;
@@ -426,12 +437,7 @@ impl GamepadAnalyzer {
         self.window_events += 1;
 
         match event {
-            BackendEvent::AxisChanged { axis, value, .. } => {
-                let i = axis.index();
-                self.snapshot.axes[i] = *value;
-                self.snapshot.packet_count += 1;
-                self.snapshot.last_event = now;
-
+            BackendEvent::AxisChanged { axis, .. } => {
                 match axis {
                     Axis::LeftX | Axis::LeftY => {
                         let (x, y) = (self.snapshot.axes[0], self.snapshot.axes[1]);
@@ -444,6 +450,19 @@ impl GamepadAnalyzer {
                         self.push_history(now, self.snapshot.axes[0], self.snapshot.axes[1], x, y);
                     }
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// 快照更新（实时状态，与统计/轨迹记录分离）
+    fn apply_snapshot(&mut self, event: &BackendEvent, now: Instant) {
+        match event {
+            BackendEvent::AxisChanged { axis, value, .. } => {
+                let i = axis.index();
+                self.snapshot.axes[i] = *value;
+                self.snapshot.packet_count += 1;
+                self.snapshot.last_event = now;
             }
             BackendEvent::ButtonChanged {
                 button, pressed, value, ..
@@ -468,6 +487,16 @@ impl GamepadAnalyzer {
                 // 连接状态由 manager 处理，分析器只关心数据事件
             }
         }
+    }
+
+    /// 设置记录开关（false = 只更新实时快照，不记录统计/轨迹）
+    pub fn set_recording(&mut self, recording: bool) {
+        if self.recording == recording {
+            return;
+        }
+        self.recording = recording;
+        // 开关切换时断开间隔链，避免恢复时产生超大间隔
+        self.last_event_time = None;
     }
 
     fn push_history(&mut self, now: Instant, lx: f32, ly: f32, rx: f32, ry: f32) {
@@ -762,5 +791,38 @@ mod tests {
         }
         let s = a.stats();
         assert!(s.interval.avg_interval_us.unwrap() > 0.0);
+    }
+    /// 11) 记录日志关闭：快照照常更新，统计/轨迹冻结
+    #[test]
+    fn analyzer_recording_off_freezes_stats() {
+        let mut a = GamepadAnalyzer::new(200, 8, None);
+        let now = Instant::now();
+        let ev = |x: f32| BackendEvent::AxisChanged {
+            device: 0,
+            axis: Axis::LeftX,
+            value: x,
+        };
+        // 记录阶段（3 个事件 = 2 个间隔，满足 PollingStats 最少样本）
+        a.on_event(&ev(0.1), now);
+        a.on_event(&ev(0.2), now + std::time::Duration::from_millis(4));
+        a.on_event(&ev(0.3), now + std::time::Duration::from_millis(8));
+        let s1 = a.stats();
+        assert!(s1.interval.avg_interval_us.is_some());
+
+        // 关闭记录：事件仍更新快照，但不记录间隔/轨迹/统计
+        a.set_recording(false);
+        a.on_event(&ev(0.8), now + std::time::Duration::from_millis(40));
+        assert_eq!(a.snapshot().axes[0], 0.8);
+        let s2 = a.stats();
+        assert_eq!(s2.interval.avg_interval_us, s1.interval.avg_interval_us);
+        assert_eq!(s2.data_hz, s1.data_hz);
+
+        // 恢复记录后间隔链断开（无超大间隔污染）：再发 2 个事件
+        a.set_recording(true);
+        a.on_event(&ev(0.9), now + std::time::Duration::from_millis(44));
+        a.on_event(&ev(1.0), now + std::time::Duration::from_millis(48));
+        let s3 = a.stats();
+        let avg = s3.interval.avg_interval_us.unwrap();
+        assert!(avg < 10000.0, "恢复后出现污染间隔: {avg}");
     }
 }

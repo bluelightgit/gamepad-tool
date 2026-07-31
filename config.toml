@@ -10,13 +10,13 @@ center_on_screen = true
 max_controllers = 4
 poll_interval_ms = 8
 enable_analog_triggers = true
-deadzone_inner = 0.05000000074505806
+deadzone_inner = 0.0
 deadzone_outer = 1.0
-history_size = 2000
+history_size = 8000
 backend = "wgi"
 
 [performance]
-target_fps = 120
+target_fps = 180
 enable_vsync = true
 history_update_throttle_ms = 16
 memory_limit_mb = 100

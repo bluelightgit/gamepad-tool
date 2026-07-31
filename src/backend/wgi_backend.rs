@@ -169,6 +169,15 @@ impl WgiBackend {
             };
         };
         let is_wireless = controller.IsWireless().unwrap_or(false);
+        // 蓝牙/无线手柄的 IsWireless 在部分设备上不可靠（返回 false），
+        // 用电池状态佐证：放电/充电/部分充电 = 有电池 = 无线
+        let battery_status = report.Status().unwrap_or_default();
+        let has_battery = matches!(
+            battery_status,
+            windows::System::Power::BatteryStatus::Discharging
+                | windows::System::Power::BatteryStatus::Charging
+        );
+        let wireless = is_wireless || has_battery;
         let design = report
             .DesignCapacityInMilliwattHours()
             .ok()
@@ -186,14 +195,14 @@ impl WgiBackend {
             return PowerInfo {
                 level: PowerLevel::Unknown,
                 is_charging,
-                wireless: is_wireless,
+                wireless,
             };
         };
         if design <= 0 {
             return PowerInfo {
                 level: PowerLevel::Unknown,
                 is_charging,
-                wireless: is_wireless,
+                wireless,
             };
         }
         let pct = (remaining as f32 / design as f32) * 100.0;
@@ -209,7 +218,7 @@ impl WgiBackend {
         PowerInfo {
             level,
             is_charging,
-            wireless: is_wireless,
+            wireless,
         }
     }
 

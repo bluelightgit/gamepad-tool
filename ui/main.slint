@@ -85,14 +85,16 @@ component Card inherits Rectangle {
     }
 }
 
-// 手柄按键（带模拟量进度条）
+// 手柄按键（带模拟量进度条；在 GridLayout 中横向/纵向均拉伸填满）
 component PadButton inherits Rectangle {
     in property <string> label: "";
     in property <bool> is-pressed: false;
     in property <float> value: 0.0;
 
-    width: 56px;
-    height: 40px;
+    min-width: 48px;
+    min-height: 36px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
     border-radius: 7px;
     background: is-pressed ? AppTheme.primary-color : AppTheme.surface-light;
     border-width: 1.5px;
@@ -351,6 +353,7 @@ export component MainWindow inherits Window {
     // ---- 回调 ----
     callback switch-gamepad(int);
     callback clear-history();
+    callback switch-backend(string);
     callback set-frame-rate(int);
     callback set-log-size(int);
     callback set-inner-deadzone(float);
@@ -409,27 +412,40 @@ export component MainWindow inherits Window {
                     vertical-alignment: center;
                 }
 
-                // 设置按钮
+    // 设置按钮（hover 才显示背景；外层容器与工具栏等高，按钮绝对居中）
+    Rectangle {
+        width: 46px;
+        height: 46px;
+
+        Rectangle {
+            width: 38px;
+            height: 38px;
+            x: (parent.width - 38px) / 2;
+            y: (parent.height - 38px) / 2;
+
+            TouchArea {
+                // 背景圆（TouchArea 的 has_hover 驱动，仅 hover 时显示）
                 Rectangle {
-                    width: 34px;
-                    height: 34px;
-                    border-radius: 17px;
-                    background: AppTheme.text-primary.transparentize(80%);
-
-                    Text {
-                        text: "⚙";
-                        font-size: 18px;
-                        width: parent.width;
-                        height: parent.height;
-                        color: AppTheme.text-primary;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    TouchArea {
-                        clicked => { settings-popup.show(); }
-                    }
+                    width: 100%;
+                    height: 100%;
+                    border-radius: 19px;
+                    background: parent.has_hover ? AppTheme.text-primary.transparentize(75%) : transparent;
                 }
+
+                Text {
+                    text: "⚙";
+                    font-size: 19px;
+                    width: 100%;
+                    height: 100%;
+                    color: AppTheme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                clicked => { settings-popup.show(); }
+            }
+        }
+    }
             }
         }
 
@@ -731,7 +747,7 @@ export component MainWindow inherits Window {
         x: 380px;
         y: 120px;
         width: 360px;
-        height: 430px;
+        height: 540px;
 
         // 背景层（PopupWindow 本身透明，需要自绘背景）
         Rectangle {
@@ -752,9 +768,27 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                text: "⚙ 设置";
-                font-size: 16px;
-                font-weight: 700;
+                text: "输入后端（切换后自动重启采集）";
+                font-size: 13px;
+                color: AppTheme.text-primary;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for bk in ["wgi", "gilrs", "xinput"]: Button {
+                    text: bk == "wgi" ? "WGI 直连" : bk == "gilrs" ? "gilrs (SDL)" : "XInput";
+                    checked: backend-name == bk;
+                    clicked => { switch-backend(bk); }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: AppTheme.border-color.transparentize(60%);
+            }
+
+            Text {
+                text: "帧率";
+                font-size: 13px;
                 color: AppTheme.text-primary;
             }
             HorizontalLayout {
