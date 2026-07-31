@@ -4,8 +4,9 @@
 //! 16ms 定时器刷新；热插拔通过设备集合 diff 检测；统计/轨迹均在采集线程计算。
 
 use crate::gamepad::{DeviceEntry, GamepadManager};
+use crate::core::AppConfig;
 use anyhow::Result;
-use log::info;
+use log::{info, warn};
 use slint::{Model, SharedString};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -23,16 +24,37 @@ struct UiState {
     last_tick: Instant,
     tick_count: u64,
     fps: f32,
+    /// 配置文件路径（设置持久化）
+    config_path: String,
+    /// 配置快照（设置回调修改后落盘）
+    config: AppConfig,
 }
 
 impl UiState {
-    fn new(manager: Option<Arc<RwLock<GamepadManager>>>) -> Self {
+    fn new(
+        manager: Option<Arc<RwLock<GamepadManager>>>,
+        config_path: String,
+        config: AppConfig,
+    ) -> Self {
         Self {
             manager,
             known_devices: HashSet::new(),
             last_tick: Instant::now(),
             tick_count: 0,
             fps: 0.0,
+            config_path,
+            config,
+        }
+    }
+
+    /// 设置持久化：把当前配置快照写入 config.toml
+    fn persist(&self) {
+        if let Ok(content) = toml::to_string_pretty(&self.config) {
+            if let Err(e) = std::fs::write(&self.config_path, content) {
+                warn!("保存配置失败: {e}");
+            } else {
+                info!("配置已保存: {}", self.config_path);
+            }
         }
     }
 
@@ -92,6 +114,8 @@ impl UiState {
                         name: e.descriptor.name.clone().into(),
                         is_connected: true,
                         battery_level: e.battery_percent(),
+                        wireless: e.descriptor.power.wireless,
+                        charging: e.descriptor.power.is_charging,
                     });
                 }
             }
@@ -114,6 +138,8 @@ impl UiState {
                         name: e.descriptor.name.clone().into(),
                         is_connected: true,
                         battery_level: e.battery_percent(),
+                        wireless: e.descriptor.power.wireless,
+                        charging: e.descriptor.power.is_charging,
                     };
                     model.set_row_data(i, updated);
                 }
@@ -136,13 +162,17 @@ fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32) {
         y: s.axes[3],
     });
 
-    // 按钮（16 个，索引与 types::ButtonIdx 对齐）
+    // 按钮（16 个，索引与 types::ButtonIdx 对齐；LT/RT(14/15) 取分级模拟量）
     let buttons = window.get_buttons();
     for i in 0..16.min(s.buttons.len()) {
-        let b = &s.buttons[i];
+        let (pressed, value) = match i {
+            14 => (s.triggers[0] > 0.0, s.triggers[0]),
+            15 => (s.triggers[1] > 0.0, s.triggers[1]),
+            _ => (s.buttons[i].is_pressed, s.buttons[i].value),
+        };
         let updated = ButtonStateData {
-            is_pressed: b.is_pressed,
-            value: b.value,
+            is_pressed: pressed,
+            value,
             label: buttons.row_data(i).map(|d| d.label.clone()).unwrap_or_default(),
         };
         buttons.set_row_data(i, updated);
@@ -193,17 +223,26 @@ pub struct MainWindowController {
     window: MainWindow,
     /// 待移交到 UiState 的管理器（bind 后暂存，run 时转移）
     state_for_bind: Option<Arc<RwLock<GamepadManager>>>,
+    config_path: String,
+    config: AppConfig,
 }
 
 impl MainWindowController {
     /// 创建新的主窗口控制器
-    pub fn new(_width: u32, _height: u32) -> Result<Self> {
+    pub fn new(
+        _width: u32,
+        _height: u32,
+        config_path: String,
+        config: AppConfig,
+    ) -> Result<Self> {
         let window =
             MainWindow::new().map_err(|e| anyhow::anyhow!("无法创建 Slint 窗口: {:?}", e))?;
 
         Ok(Self {
             window,
             state_for_bind: None,
+            config_path,
+            config,
         })
     }
 
@@ -278,12 +317,21 @@ impl MainWindowController {
             }
         }
 
+        // 设置值从 config 同步（持久化生效）
+        self.window
+            .set_frame_rate(state.config.performance.target_fps as i32);
+        self.window.set_log_size(state.config.gamepad.history_size as i32);
+        self.window
+            .set_inner_deadzone(state.config.gamepad.deadzone_inner);
+        self.window
+            .set_outer_deadzone(state.config.gamepad.deadzone_outer);
+
         self.window.set_is_initializing(false);
         info!("UI 数据初始化完成");
     }
 
     /// 设置 UI 回调
-    fn setup_callbacks(&self, state: Rc<RefCell<UiState>>) {
+    fn setup_callbacks(&self, state: Rc<RefCell<UiState>>, ticker: Rc<slint::Timer>) {
         // 手柄切换
         self.window.on_switch_gamepad({
             let state = state.clone();
@@ -310,15 +358,50 @@ impl MainWindowController {
             }
         });
 
-        // 设置回调（P3 落库到 config；当前仅日志）
-        self.window
-            .on_set_frame_rate(|fps| info!("设置帧率: {}", fps));
-        self.window
-            .on_set_log_size(|size| info!("设置日志大小: {}", size));
-        self.window
-            .on_set_inner_deadzone(|v| info!("设置内死区: {:.3}", v));
-        self.window
-            .on_set_outer_deadzone(|v| info!("设置外死区: {:.3}", v));
+        // 设置回调（P3：持久化到 config.toml；帧率同时生效重启刷新 timer）
+        self.window.on_set_frame_rate({
+            let state = state.clone();
+            let ticker = ticker.clone();
+            move |fps| {
+                info!("设置帧率: {}", fps);
+                let mut s = state.borrow_mut();
+                s.config.performance.target_fps = (fps.clamp(30, 300)) as u32;
+                s.persist();
+                // 立即生效：按新帧率重启 UI 刷新 timer
+                ticker.set_interval(Duration::from_millis(1000 / fps.clamp(30, 300) as u64));
+            }
+        });
+        self.window.on_set_log_size({
+            let state = state.clone();
+            move |size| {
+                info!("设置日志大小: {}", size);
+                let mut s = state.borrow_mut();
+                s.config.gamepad.history_size = size as usize;
+                s.persist();
+            }
+        });
+        self.window.on_set_inner_deadzone({
+            let state = state.clone();
+            move |v| {
+                info!("设置内死区: {:.3}", v);
+                let mut s = state.borrow_mut();
+                if v < s.config.gamepad.deadzone_outer - 0.01 {
+                    s.config.gamepad.deadzone_inner = v;
+                    s.persist();
+                }
+            }
+        });
+        self.window.on_set_outer_deadzone({
+            let state = state.clone();
+            move |v| {
+                info!("设置外死区: {:.3}", v);
+                let mut s = state.borrow_mut();
+                if v > s.config.gamepad.deadzone_inner + 0.01 {
+                    s.config.gamepad.deadzone_outer = v;
+                    s.persist();
+                }
+            }
+        });
         self.window
             .on_toggle_record_log(|on| info!("记录日志: {}", on));
     }
@@ -328,19 +411,28 @@ impl MainWindowController {
         info!("Slint Gamepad Tool 启动...");
 
         // 移动 manager 进共享状态
-        let state = Rc::new(RefCell::new(UiState::new(self.state_for_bind.take())));
+        let state = Rc::new(RefCell::new(UiState::new(
+            self.state_for_bind.take(),
+            self.config_path.clone(),
+            self.config.clone(),
+        )));
 
         self.initialize_ui_data(&state.borrow());
-        self.setup_callbacks(state.clone());
 
-        // 16ms UI 刷新定时器（只读快照，不阻塞事件循环）
+        // UI 刷新定时器（只读快照，不阻塞事件循环）；间隔由 target_fps 决定
+        let ticker = Rc::new(slint::Timer::default());
         let ui = self.window.as_weak();
-        let ticker = slint::Timer::default();
-        ticker.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
+        let state2 = state.clone();
+        let ticker2 = ticker.clone();
+        let interval = Duration::from_millis(1000 / self.config.performance.target_fps.max(30) as u64);
+        ticker.start(slint::TimerMode::Repeated, interval, move || {
             if let Some(window) = ui.upgrade() {
-                state.borrow_mut().refresh(&window);
+                state2.borrow_mut().refresh(&window);
             }
+            let _ = &ticker2; // 保持引用防止提前释放
         });
+
+        self.setup_callbacks(state.clone(), ticker);
 
         info!("已初始化 Slint UI 事件循环");
         self.window.run()?;
@@ -350,6 +442,7 @@ impl MainWindowController {
 
 impl Default for MainWindowController {
     fn default() -> Self {
-        Self::new(1200, 800).expect("无法创建默认窗口")
+        Self::new(1200, 800, "config.toml".into(), AppConfig::default())
+            .expect("无法创建默认窗口")
     }
 }

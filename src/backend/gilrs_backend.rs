@@ -23,6 +23,8 @@ pub struct GilrsBackend {
     next_id: DeviceId,
     /// 轴式 D-pad 状态（[左, 右, 上, 下]，用于把 DPadX/DPadY 轴转成按钮事件）
     dpad_state: HashMap<DeviceId, [bool; 4]>,
+    /// 轴式扳机状态（[LT, RT]，分级模拟量去重）
+    trigger_state: HashMap<DeviceId, [f32; 2]>,
 }
 
 impl GilrsBackend {
@@ -39,6 +41,7 @@ impl GilrsBackend {
             id_map: HashMap::new(),
             next_id: 0,
             dpad_state: HashMap::new(),
+            trigger_state: HashMap::new(),
         };
 
         // 初始扫描：为已连接的设备生成 Connected 事件
@@ -74,6 +77,13 @@ impl GilrsBackend {
             gilrs::PowerInfo::Charged => (PowerLevel::Full, Some(false)),
         };
 
+        let wireless = matches!(
+            gamepad.power_info(),
+            gilrs::PowerInfo::Discharging(_)
+                | gilrs::PowerInfo::Charging(_)
+                | gilrs::PowerInfo::Charged
+        );
+
         let guid = format!(
             "{:04x}:{:04x}",
             gamepad.vendor_id().unwrap_or(0),
@@ -90,8 +100,31 @@ impl GilrsBackend {
             power: PowerInfo {
                 level,
                 is_charging: charging.unwrap_or(false),
+                wireless,
             },
         }))
+    }
+
+    /// 轴式扳机 → 分级按钮事件（gilrs 轴值 -1..1，未按时为 -1）
+    fn emit_trigger(
+        &mut self,
+        device: DeviceId,
+        button: ButtonIdx,
+        value: f32,
+        out: &mut Vec<BackendEvent>,
+    ) {
+        let v = ((value + 1.0) / 2.0).clamp(0.0, 1.0);
+        let idx = if button == ButtonIdx::LeftTrigger { 0 } else { 1 };
+        let prev = self.trigger_state.entry(device).or_insert([0.0f32, 0.0f32]);
+        if (v - prev[idx]).abs() >= 0.005 {
+            out.push(BackendEvent::ButtonChanged {
+                device,
+                button,
+                pressed: v > 0.0,
+                value: v,
+            });
+            prev[idx] = v;
+        }
     }
 
     /// 轴式 D-pad → 按钮事件（gilrs 约定：DPadX +1=右/-1=左，DPadY +1=上/-1=下）
@@ -175,6 +208,13 @@ impl InputBackend for GilrsBackend {
                         // 过滤器，需要自己把 DPadX/DPadY 转成按钮事件）
                         GAxis::DPadX | GAxis::DPadY => {
                             self.emit_dpad(device_id, axis, value, out);
+                        }
+                        // 轴式扳机（部分设备 mapping 不完整时 LT/RT 以轴形式出现）→ 分级模拟量
+                        GAxis::LeftZ => {
+                            self.emit_trigger(device_id, ButtonIdx::LeftTrigger, value, out);
+                        }
+                        GAxis::RightZ => {
+                            self.emit_trigger(device_id, ButtonIdx::RightTrigger, value, out);
                         }
                         _ => {
                             if let Some(a) = map_axis(axis) {

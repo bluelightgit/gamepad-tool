@@ -156,6 +156,8 @@ pub struct ButtonState {
 pub struct PowerInfo {
     pub level: PowerLevel,
     pub is_charging: bool,
+    /// 连接方式：true=无线，false=有线（未知时视为有线）
+    pub wireless: bool,
 }
 
 /// 历史数据点
@@ -171,6 +173,7 @@ impl Default for PowerInfo {
         Self {
             level: PowerLevel::Unknown,
             is_charging: false,
+            wireless: false,
         }
     }
 }

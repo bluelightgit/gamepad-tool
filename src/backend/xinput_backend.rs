@@ -101,12 +101,12 @@ impl XInputBackend {
                 prev.packet_number = packet;
             }
 
-            // 轴（Y 轴翻转：XInput Y+ 向上 → 我们的坐标系 Y+ 向上）
+            // 轴（统一坐标系 Y+ 向上；XInput sThumbLY 正值 = 上，直接透传）
             let axes = [
                 gamepad.sThumbLX as f32 / 32767.0,
-                -(gamepad.sThumbLY as f32 / 32767.0),
+                gamepad.sThumbLY as f32 / 32767.0,
                 gamepad.sThumbRX as f32 / 32767.0,
-                -(gamepad.sThumbRY as f32 / 32767.0),
+                gamepad.sThumbRY as f32 / 32767.0,
             ];
             let axis_ids = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY];
             for (i, value) in axes.iter().enumerate() {
@@ -166,6 +166,8 @@ impl XInputBackend {
                     BATTERY_LEVEL_FULL => PowerLevel::Full,
                     _ => PowerLevel::Unknown,
                 };
+                // XInput 电池类型：DISCONNECTED/WIRED=有线，ALKALINE/NIMH=无线
+                let wireless = matches!(battery_info.BatteryType.0, 0x02 | 0x03);
                 out.push(BackendEvent::Connected(DeviceDescriptor {
                     id: slot as DeviceId,
                     name: format!("XInput Controller {slot}"),
@@ -176,6 +178,7 @@ impl XInputBackend {
                     power: PowerInfo {
                         level,
                         is_charging: false,
+                        wireless,
                     },
                 }));
                 prev.connected = true;
@@ -207,6 +210,7 @@ impl XInputBackend {
                 power: PowerInfo {
                     level: PowerLevel::Full,
                     is_charging: true,
+                    wireless: false,
                 },
             }));
         }

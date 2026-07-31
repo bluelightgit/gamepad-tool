@@ -27,6 +27,8 @@ export struct GamepadInfo {
     name: string,
     is-connected: bool,
     battery-level: int,
+    wireless: bool,
+    charging: bool,
 }
 
 export struct PerformanceData {
@@ -66,15 +68,15 @@ export global AppTheme {
 component Card inherits Rectangle {
     in property <string> title: "";
     background: AppTheme.surface-dark;
-    border-radius: 10px;
+    border-radius: 8px;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 10px;
+        padding: 8px;
+        spacing: 8px;
 
         Text {
             text: title;
-            font-size: 14px;
+            font-size: 13px;
             font-weight: 700;
             color: AppTheme.text-primary;
         }
@@ -89,15 +91,15 @@ component PadButton inherits Rectangle {
     in property <bool> is-pressed: false;
     in property <float> value: 0.0;
 
-    width: 64px;
-    height: 48px;
-    border-radius: 8px;
+    width: 56px;
+    height: 40px;
+    border-radius: 7px;
     background: is-pressed ? AppTheme.primary-color : AppTheme.surface-light;
-    border-width: 2px;
+    border-width: 1.5px;
     border-color: is-pressed ? AppTheme.primary-color.brighter(50%) : AppTheme.border-color;
     clip: true;
 
-    animate background, border-color { duration: 80ms; }
+    animate background, border-color { duration: 60ms; }
 
     // 模拟量进度条（LT/RT 等）
     Rectangle {
@@ -110,7 +112,7 @@ component PadButton inherits Rectangle {
 
     Text {
         text: label;
-        font-size: 13px;
+        font-size: 12px;
         font-weight: 700;
         color: is-pressed ? AppTheme.text-primary : AppTheme.text-secondary;
         horizontal-alignment: center;
@@ -145,23 +147,23 @@ component JoystickVisualizer inherits Rectangle {
     in property <float> outer-deadzone: 1.0;
     in property <string> label: "Stick";
 
-    width: 230px;
-    height: 280px;
+    width: 200px;
+    height: 232px;
 
     VerticalLayout {
-        spacing: 6px;
+        spacing: 5px;
 
         Text {
             text: label;
-            font-size: 12px;
+            font-size: 11px;
             color: AppTheme.text-secondary;
             horizontal-alignment: center;
         }
 
         Rectangle {
-            width: 210px;
-            height: 210px;
-            border-radius: 105px;
+            width: 190px;
+            height: 190px;
+            border-radius: 95px;
             background: AppTheme.surface-light;
             border-width: 2px;
             border-color: AppTheme.border-color;
@@ -275,23 +277,23 @@ component StatCard inherits Rectangle {
     in property <color> value-color: AppTheme.success-color;
 
     background: AppTheme.surface-light;
-    border-radius: 8px;
+    border-radius: 7px;
 
     VerticalLayout {
-        padding: 8px;
-        spacing: 2px;
+        padding: 6px;
+        spacing: 1px;
         alignment: center;
 
         Text {
             text: label;
-            font-size: 11px;
+            font-size: 10px;
             color: AppTheme.text-secondary;
             horizontal-alignment: center;
         }
 
         Text {
             text: value;
-            font-size: 16px;
+            font-size: 14px;
             font-weight: 700;
             color: value-color;
             horizontal-alignment: center;
@@ -319,11 +321,11 @@ export component MainWindow inherits Window {
         { label: "A", is-pressed: false, value: 0 }, { label: "B", is-pressed: false, value: 0 },
         { label: "X", is-pressed: false, value: 0 }, { label: "Y", is-pressed: false, value: 0 },
         { label: "LB", is-pressed: false, value: 0 }, { label: "RB", is-pressed: false, value: 0 },
-        { label: "LT", is-pressed: false, value: 0 }, { label: "RT", is-pressed: false, value: 0 },
         { label: "Back", is-pressed: false, value: 0 }, { label: "Start", is-pressed: false, value: 0 },
         { label: "L3", is-pressed: false, value: 0 }, { label: "R3", is-pressed: false, value: 0 },
         { label: "↑", is-pressed: false, value: 0 }, { label: "↓", is-pressed: false, value: 0 },
         { label: "←", is-pressed: false, value: 0 }, { label: "→", is-pressed: false, value: 0 },
+        { label: "LT", is-pressed: false, value: 0 }, { label: "RT", is-pressed: false, value: 0 },
     ];
 
     in-out property <PerformanceData> performance: {
@@ -361,17 +363,17 @@ export component MainWindow inherits Window {
 
         // 顶部工具栏
         Rectangle {
-            height: 54px;
+            height: 46px;
             background: AppTheme.primary-color;
 
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 16px;
-                spacing: 12px;
+                padding-left: 16px;
+                padding-right: 14px;
+                spacing: 10px;
 
                 Text {
                     text: "🎮 Gamepad Tool";
-                    font-size: 20px;
+                    font-size: 18px;
                     font-weight: 700;
                     color: AppTheme.text-primary;
                     vertical-alignment: center;
@@ -448,20 +450,20 @@ export component MainWindow inherits Window {
 
         ScrollView {
             VerticalLayout {
-                padding: 16px;
-                spacing: 14px;
+                padding: 12px;
+                spacing: 10px;
 
                 // 手柄选择卡片行
                 Card {
                     title: "游戏手柄";
 
                     HorizontalLayout {
-                        spacing: 10px;
+                        spacing: 8px;
 
                         for gamepad[index] in gamepads: Rectangle {
-                            width: 175px;
-                            height: 84px;
-                            border-radius: 8px;
+                            width: 165px;
+                            height: 76px;
+                            border-radius: 7px;
                             background: gamepad.is-connected ?
                                 (active-gamepad-id == gamepad.id ? AppTheme.primary-color : AppTheme.surface-light) :
                                 AppTheme.surface-light.transparentize(40%);
@@ -469,20 +471,20 @@ export component MainWindow inherits Window {
                             border-color: active-gamepad-id == gamepad.id ? AppTheme.primary-color.brighter(30%) : AppTheme.border-color;
 
                             VerticalLayout {
-                                padding: 10px;
-                                spacing: 5px;
+                                padding: 8px;
+                                spacing: 4px;
 
                                 HorizontalLayout {
                                     spacing: 6px;
                                     Rectangle {
-                                        width: 10px;
-                                        height: 10px;
+                                        width: 9px;
+                                        height: 9px;
                                         border-radius: 5px;
                                         background: gamepad.is-connected ? AppTheme.success-color : AppTheme.danger-color;
                                     }
                                     Text {
                                         text: "手柄 " + gamepad.id;
-                                        font-size: 13px;
+                                        font-size: 12px;
                                         font-weight: 600;
                                         color: AppTheme.text-primary;
                                     }
@@ -490,30 +492,40 @@ export component MainWindow inherits Window {
 
                                 Text {
                                     text: gamepad.name;
-                                    font-size: 11px;
+                                    font-size: 10px;
                                     color: AppTheme.text-secondary;
                                     overflow: elide;
                                 }
 
-                                if gamepad.battery-level >= 0: HorizontalLayout {
+                                HorizontalLayout {
                                     spacing: 6px;
-                                    Rectangle {
-                                        width: 56px;
-                                        height: 6px;
-                                        border-radius: 3px;
-                                        background: AppTheme.surface-dark;
-                                        Rectangle {
-                                            width: parent.width * gamepad.battery-level / 100;
-                                            height: parent.height;
-                                            border-radius: parent.border-radius;
-                                            background: gamepad.battery-level > 50 ? AppTheme.success-color :
-                                                gamepad.battery-level > 20 ? AppTheme.warning-color : AppTheme.danger-color;
-                                        }
-                                    }
+
                                     Text {
-                                        text: gamepad.battery-level + "%";
+                                        text: gamepad.wireless ? "📶 无线" : "🔌 有线";
                                         font-size: 10px;
-                                        color: AppTheme.text-secondary;
+                                        color: gamepad.wireless ? AppTheme.warning-color : AppTheme.text-secondary;
+                                    }
+
+                                    if gamepad.battery-level >= 0: HorizontalLayout {
+                                        spacing: 4px;
+                                        Rectangle {
+                                            width: 50px;
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            background: AppTheme.surface-dark;
+                                            Rectangle {
+                                                width: parent.width * gamepad.battery-level / 100;
+                                                height: parent.height;
+                                                border-radius: parent.border-radius;
+                                                background: gamepad.battery-level > 50 ? AppTheme.success-color :
+                                                    gamepad.battery-level > 20 ? AppTheme.warning-color : AppTheme.danger-color;
+                                            }
+                                        }
+                                        Text {
+                                            text: gamepad.battery-level + "%" + (gamepad.charging ? " 🔋" : "");
+                                            font-size: 9px;
+                                            color: AppTheme.text-secondary;
+                                        }
                                     }
                                 }
                             }
@@ -532,7 +544,7 @@ export component MainWindow inherits Window {
 
                 // 摇杆 + 按钮
                 HorizontalLayout {
-                    spacing: 14px;
+                    spacing: 10px;
 
                     // 左：摇杆可视化
                     Card {
@@ -561,14 +573,15 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // 右：按钮状态
+                    // 右：按钮状态（索引与 ButtonIdx 对齐：
+                    // 0-3 ABXY / 4-5 LB RB / 6-7 Back Start / 8-9 L3 R3 / 10-13 DPad / 14-15 LT RT）
                     Card {
                         title: "按钮状态";
-                        width: 320px;
+                        width: 300px;
 
                         GridLayout {
-                            spacing: 6px;
-                            padding: 4px;
+                            spacing: 5px;
+                            padding: 3px;
 
                             Row {
                                 PadButton { label: buttons[0].label; is-pressed: buttons[0].is-pressed; value: buttons[0].value; }
@@ -579,20 +592,20 @@ export component MainWindow inherits Window {
                             Row {
                                 PadButton { label: buttons[4].label; is-pressed: buttons[4].is-pressed; value: buttons[4].value; }
                                 PadButton { label: buttons[5].label; is-pressed: buttons[5].is-pressed; value: buttons[5].value; }
-                                PadButton { label: buttons[6].label; is-pressed: buttons[6].is-pressed; value: buttons[6].value; }
-                                PadButton { label: buttons[7].label; is-pressed: buttons[7].is-pressed; value: buttons[7].value; }
-                            }
-                            Row {
-                                PadButton { label: buttons[8].label; is-pressed: buttons[8].is-pressed; value: buttons[8].value; }
-                                PadButton { label: buttons[9].label; is-pressed: buttons[9].is-pressed; value: buttons[9].value; }
-                                PadButton { label: buttons[10].label; is-pressed: buttons[10].is-pressed; value: buttons[10].value; }
-                                PadButton { label: buttons[11].label; is-pressed: buttons[11].is-pressed; value: buttons[11].value; }
-                            }
-                            Row {
-                                PadButton { label: buttons[12].label; is-pressed: buttons[12].is-pressed; value: buttons[12].value; }
-                                PadButton { label: buttons[13].label; is-pressed: buttons[13].is-pressed; value: buttons[13].value; }
                                 PadButton { label: buttons[14].label; is-pressed: buttons[14].is-pressed; value: buttons[14].value; }
                                 PadButton { label: buttons[15].label; is-pressed: buttons[15].is-pressed; value: buttons[15].value; }
+                            }
+                            Row {
+                                PadButton { label: buttons[6].label; is-pressed: buttons[6].is-pressed; value: buttons[6].value; }
+                                PadButton { label: buttons[7].label; is-pressed: buttons[7].is-pressed; value: buttons[7].value; }
+                                PadButton { label: buttons[8].label; is-pressed: buttons[8].is-pressed; value: buttons[8].value; }
+                                PadButton { label: buttons[9].label; is-pressed: buttons[9].is-pressed; value: buttons[9].value; }
+                            }
+                            Row {
+                                PadButton { label: buttons[10].label; is-pressed: buttons[10].is-pressed; value: buttons[10].value; }
+                                PadButton { label: buttons[11].label; is-pressed: buttons[11].is-pressed; value: buttons[11].value; }
+                                PadButton { label: buttons[12].label; is-pressed: buttons[12].is-pressed; value: buttons[12].value; }
+                                PadButton { label: buttons[13].label; is-pressed: buttons[13].is-pressed; value: buttons[13].value; }
                             }
                         }
                     }
@@ -718,15 +731,30 @@ export component MainWindow inherits Window {
         x: 380px;
         y: 120px;
         width: 360px;
-        height: 420px;
+        height: 430px;
 
-        VerticalLayout {
-            padding: 16px;
-            spacing: 14px;
+        // 背景层（PopupWindow 本身透明，需要自绘背景）
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: AppTheme.surface-dark;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: AppTheme.border-color;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+            Rectangle {
+                height: 1px;
+                background: AppTheme.border-color.transparentize(60%);
+            }
 
             Text {
-                text: "帧率";
-                font-size: 13px;
+                text: "⚙ 设置";
+                font-size: 16px;
+                font-weight: 700;
                 color: AppTheme.text-primary;
             }
             HorizontalLayout {
@@ -786,6 +814,7 @@ export component MainWindow inherits Window {
                 text: "记录日志";
                 checked: record-log;
                 toggled => { record-log = self.checked; toggle-record-log(self.checked); }
+            }
             }
         }
     }

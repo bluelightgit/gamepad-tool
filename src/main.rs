@@ -111,7 +111,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let manager_shared = Arc::new(RwLock::new(manager));
 
     // 创建并运行主窗口
-    let mut window = MainWindowController::new(args.width, args.height)?;
+    let mut window = MainWindowController::new(
+        args.width,
+        args.height,
+        args.config.clone(),
+        tool.config().clone(),
+    )?;
     window.bind_gamepad_manager(manager_shared.clone());
 
     if let Some(message) = startup_error {

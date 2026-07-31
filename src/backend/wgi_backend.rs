@@ -165,8 +165,10 @@ impl WgiBackend {
             return PowerInfo {
                 level: PowerLevel::Unknown,
                 is_charging: false,
+                wireless: false,
             };
         };
+        let is_wireless = controller.IsWireless().unwrap_or(false);
         let design = report
             .DesignCapacityInMilliwattHours()
             .ok()
@@ -184,12 +186,14 @@ impl WgiBackend {
             return PowerInfo {
                 level: PowerLevel::Unknown,
                 is_charging,
+                wireless: is_wireless,
             };
         };
         if design <= 0 {
             return PowerInfo {
                 level: PowerLevel::Unknown,
                 is_charging,
+                wireless: is_wireless,
             };
         }
         let pct = (remaining as f32 / design as f32) * 100.0;
@@ -205,6 +209,7 @@ impl WgiBackend {
         PowerInfo {
             level,
             is_charging,
+            wireless: is_wireless,
         }
     }
 
@@ -233,13 +238,13 @@ impl WgiBackend {
         b
     }
 
-    /// 轴数组（Y 翻转：WGI Y+ 向上 → 统一坐标系 Y+ 向下，与 XInput/gilrs 一致）
+    /// 轴数组（统一坐标系 Y+ 向上；WGI 原生 Y+ 向上，直接透传）
     fn axes_from_reading(r: &GamepadReading) -> [f32; 4] {
         [
             r.LeftThumbstickX as f32,
-            -(r.LeftThumbstickY as f32),
+            r.LeftThumbstickY as f32,
             r.RightThumbstickX as f32,
-            -(r.RightThumbstickY as f32),
+            r.RightThumbstickY as f32,
         ]
     }
 
