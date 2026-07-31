@@ -14,10 +14,13 @@
 | 输入层 | ✅ **WGI 直连（默认，无 8ms 采样上限/无 4 槽限制/按钮映射正确）** + gilrs（SDL 映射，支持非 Xbox）+ XInput（运行时 `--backend` 切换） |
 | 线程模型 | ✅ 采集线程（1ms 轮询事件流）+ Arc\<RwLock\> 共享快照 + UI 16ms 只读 |
 | 统计模块 | ✅ src/stats.rs 增量 O(1)：轮询率（含 P50/P95/P99）、8 扇区方向、圆度误差、coverage、squareness、静止漂移、丢帧率 |
-| 单元测试 | ✅ 10 个全部通过（含 NTP 回滚、窗口滚动、分位数、方形门） |
+| 单元测试 | ✅ 11 个全部通过（含 NTP 回滚、窗口滚动、分位数、方形门、记录冻结） |
 | 编译 | ✅ 0 警告（含 debug_virtual_pad feature） |
 | UI | ✅ 16 按钮带进度条、摇杆轨迹（点带渐隐）+死区内外圈、6+ 统计卡、热插拔、无手柄/错误横幅、设置面板（帧率/日志/死区/记录） |
 | 设置持久化 | ✅ 设置面板修改即写 config.toml（帧率/日志大小/内外死区），启动时读回；帧率调整实时生效（timer interval 随 target_fps） |
+| 记录日志 | ✅ 语义明确：暂停记录 = 轨迹/统计**冻结保留**（不再变化但不清空），实时摇杆/按钮照常；恢复后续记，开关切换断间隔链 |
+| 震动测试 | ✅ 按钮区上方震动测试区（能力随协议显示）：WGI 4 马达（左/右/扳机滑杆）、XInput 2 马达（XInputGetCapabilities 探测）、gilrs 强/弱（EffectBuilder）、测试 1 秒/停止 |
+| 连接方式 | ✅ wgi 按电池状态修正（Discharging=无线/Charging=有线供电/其余看 IsWireless）；xinput 仅真无线（2.4G）显示 4 档电量，有线/蓝牙不显示（XInput API 限制） |
 | 待办 P2 | WGI 直连后端接入非标准 HID 设备（DS4/DualSense 等，SDL 映射） |
 | 待办 P3 | i18n、记录日志导出、真实内存/CPU 测量 |
 | 待办 P4 | 真实内存/帧率测量、release 打包 |

@@ -10,6 +10,7 @@
 use crate::backend::InputBackend;
 use crate::types::{
     Axis, BackendEvent, ButtonIdx, DeviceDescriptor, DeviceId, PowerInfo, PowerLevel,
+    VibrationCapability,
 };
 use anyhow::Result;
 use log::{info, warn};
@@ -21,13 +22,14 @@ use rand::Rng;
 use windows::Win32::{
     Foundation::ERROR_SUCCESS,
     UI::Input::XboxController::{
-        XInputGetBatteryInformation, XInputGetState, BATTERY_DEVTYPE, BATTERY_LEVEL_EMPTY,
-        BATTERY_LEVEL_FULL, BATTERY_LEVEL_LOW, BATTERY_LEVEL_MEDIUM, XINPUT_GAMEPAD_A,
-        XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_BUTTON_FLAGS,
+        XInputGetBatteryInformation, XInputGetCapabilities, XInputGetState, XInputSetState,
+        BATTERY_DEVTYPE, BATTERY_LEVEL_EMPTY, BATTERY_LEVEL_FULL, BATTERY_LEVEL_LOW,
+        BATTERY_LEVEL_MEDIUM, XINPUT_CAPABILITIES, XINPUT_FLAG_GAMEPAD,
+        XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_BUTTON_FLAGS,
         XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
         XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_LEFT_THUMB,
         XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_START,
-        XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, XINPUT_STATE,
+        XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, XINPUT_STATE, XINPUT_VIBRATION,
     },
 };
 
@@ -159,15 +161,22 @@ impl XInputBackend {
                 unsafe {
                     XInputGetBatteryInformation(slot as u32, BATTERY_DEVTYPE(0u8), &mut battery_info);
                 }
-                let level = match battery_info.BatteryLevel {
-                    BATTERY_LEVEL_EMPTY => PowerLevel::Empty,
-                    BATTERY_LEVEL_LOW => PowerLevel::Low,
-                    BATTERY_LEVEL_MEDIUM => PowerLevel::Medium,
-                    BATTERY_LEVEL_FULL => PowerLevel::Full,
-                    _ => PowerLevel::Unknown,
-                };
                 // XInput 电池类型：DISCONNECTED/WIRED=有线，ALKALINE/NIMH=无线
                 let wireless = matches!(battery_info.BatteryType.0, 0x02 | 0x03);
+                // 电量：只有真无线（2.4G 接收器）时 XInput 的 4 档电量才可信。
+                // 有线（WIRED）：供电恒定满格，显示 100% 会误导 → Unknown
+                // 蓝牙（DISCONNECTED）：XInput 返回不了真实电量（PadForge#187）→ Unknown
+                let level = if wireless {
+                    match battery_info.BatteryLevel {
+                        BATTERY_LEVEL_EMPTY => PowerLevel::Empty,
+                        BATTERY_LEVEL_LOW => PowerLevel::Low,
+                        BATTERY_LEVEL_MEDIUM => PowerLevel::Medium,
+                        BATTERY_LEVEL_FULL => PowerLevel::Full,
+                        _ => PowerLevel::Unknown,
+                    }
+                } else {
+                    PowerLevel::Unknown
+                };
                 out.push(BackendEvent::Connected(DeviceDescriptor {
                     id: slot as DeviceId,
                     name: format!("XInput Controller {slot}"),
@@ -322,5 +331,51 @@ impl InputBackend for XInputBackend {
         self.rate_delta = 0;
         self.rate_window_start = Instant::now();
         rate
+    }
+
+    fn vibration_capability(&mut self, device: DeviceId) -> VibrationCapability {
+        let slot = device as usize;
+        if slot >= 4 || !self.slots[slot].connected {
+            return VibrationCapability::unsupported();
+        }
+        let mut caps = XINPUT_CAPABILITIES::default();
+        let result = unsafe { XInputGetCapabilities(slot as u32, XINPUT_FLAG_GAMEPAD, &mut caps) };
+        if result != ERROR_SUCCESS.0 {
+            return VibrationCapability::unsupported();
+        }
+        // caps.Vibration 的 wLeftMotorSpeed/wRightMotorSpeed 是马达支持位宽掩码，
+        // 非 0 表示对应马达存在（XInput 无扳机马达）
+        let left = caps.Vibration.wLeftMotorSpeed != 0;
+        let right = caps.Vibration.wRightMotorSpeed != 0;
+        VibrationCapability {
+            supported: left || right,
+            left_motor: left,
+            right_motor: right,
+            trigger_motors: false,
+            description: "XInput：2 马达（无扳机震动）",
+        }
+    }
+
+    fn set_vibration(
+        &mut self,
+        device: DeviceId,
+        left: f32,
+        right: f32,
+        _left_trigger: f32,
+        _right_trigger: f32,
+    ) -> Result<()> {
+        let slot = device as usize;
+        if slot >= 4 || !self.slots[slot].connected {
+            return Ok(());
+        }
+        // 0.0-1.0 → 0-65535；失败（如设备不支持震动）静默忽略
+        let vib = XINPUT_VIBRATION {
+            wLeftMotorSpeed: (left.clamp(0.0, 1.0) * 65535.0) as u16,
+            wRightMotorSpeed: (right.clamp(0.0, 1.0) * 65535.0) as u16,
+        };
+        unsafe {
+            XInputSetState(slot as u32, &vib);
+        }
+        Ok(())
     }
 }

@@ -13,7 +13,7 @@ pub mod gilrs_backend;
 pub mod wgi_backend;
 pub mod xinput_backend;
 
-use crate::types::BackendEvent;
+use crate::types::{BackendEvent, DeviceId, VibrationCapability};
 use anyhow::Result;
 
 /// 后端类型（运行时切换）
@@ -68,6 +68,27 @@ pub trait InputBackend: Send {
     /// 取出当前报告率估算并重置窗口（供采集线程定期调用；默认与 report_rate_hz 相同）
     fn take_report_rate(&mut self) -> Option<f64> {
         self.report_rate_hz()
+    }
+
+    /// 查询设备的震动能力（UI 据此显示/隐藏马达滑杆）
+    ///
+    /// 默认实现返回不支持；各后端按协议能力覆盖。
+    fn vibration_capability(&mut self, _device: DeviceId) -> VibrationCapability {
+        VibrationCapability::unsupported()
+    }
+
+    /// 设置设备震动（各值 0.0-1.0：左马达/右马达/左扳机/右扳机）
+    ///
+    /// 默认实现为 no-op（不支持的后端不报错，UI 会隐藏滑杆）。
+    fn set_vibration(
+        &mut self,
+        _device: DeviceId,
+        _left: f32,
+        _right: f32,
+        _left_trigger: f32,
+        _right_trigger: f32,
+    ) -> Result<()> {
+        Ok(())
     }
 }
 

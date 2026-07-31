@@ -10,8 +10,10 @@
 use crate::backend::InputBackend;
 use crate::types::{
     Axis, BackendEvent, ButtonIdx, DeviceDescriptor, DeviceId, PowerInfo, PowerLevel,
+    VibrationCapability,
 };
 use anyhow::{anyhow, Result};
+use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
 use gilrs::{Axis as GAxis, Button as GButton, Event, EventType, Gilrs, GilrsBuilder};
 use std::collections::HashMap;
 
@@ -25,6 +27,10 @@ pub struct GilrsBackend {
     dpad_state: HashMap<DeviceId, [bool; 4]>,
     /// 轴式扳机状态（[LT, RT]，分级模拟量去重）
     trigger_state: HashMap<DeviceId, [f32; 2]>,
+    /// 当前活动的力反馈效果（None = 未震动；drop 即停止）
+    ff_effect: Option<gilrs::ff::Effect>,
+    /// 上次应用的震动值（去重，避免滑块微调频繁重建效果）
+    last_vibration: (f32, f32),
 }
 
 impl GilrsBackend {
@@ -42,6 +48,8 @@ impl GilrsBackend {
             next_id: 0,
             dpad_state: HashMap::new(),
             trigger_state: HashMap::new(),
+            ff_effect: None,
+            last_vibration: (0.0, 0.0),
         };
 
         // 初始扫描：为已连接的设备生成 Connected 事件
@@ -185,6 +193,94 @@ impl GilrsBackend {
 impl InputBackend for GilrsBackend {
     fn name(&self) -> &'static str {
         "gilrs (WGI)"
+    }
+
+    fn vibration_capability(&mut self, device: DeviceId) -> VibrationCapability {
+        let Some((&gilrs_id, _)) = self
+            .id_map
+            .iter()
+            .find(|(_, &dev)| dev == device)
+        else {
+            return VibrationCapability::unsupported();
+        };
+        let Some(gamepad) = self.gilrs.connected_gamepad(gilrs_id) else {
+            return VibrationCapability::unsupported();
+        };
+        if gamepad.is_ff_supported() {
+            VibrationCapability {
+                supported: true,
+                left_motor: true,
+                right_motor: true,
+                trigger_motors: false,
+                description: "gilrs：2 马达（强/弱，无扳机震动）",
+            }
+        } else {
+            VibrationCapability::unsupported()
+        }
+    }
+
+    fn set_vibration(
+        &mut self,
+        device: DeviceId,
+        left: f32,
+        right: f32,
+        _left_trigger: f32,
+        _right_trigger: f32,
+    ) -> Result<()> {
+        let Some((&gilrs_id, _)) = self
+            .id_map
+            .iter()
+            .find(|(_, &dev)| dev == device)
+        else {
+            return Ok(());
+        };
+        let left = left.clamp(0.0, 1.0);
+        let right = right.clamp(0.0, 1.0);
+
+        // 全部归零：结束当前效果（drop 即停止）
+        if left <= 0.001 && right <= 0.001 {
+            self.ff_effect = None;
+            return Ok(());
+        }
+
+        // 与上次值接近且效果已存在：跳过（滑块微调不必重建效果）
+        let (pl, pr) = self.last_vibration;
+        if self.ff_effect.is_some() && (left - pl).abs() < 0.05 && (right - pr).abs() < 0.05 {
+            return Ok(());
+        }
+        self.last_vibration = (left, right);
+
+        // 重建持续型效果：Strong=低频（左马达），Weak=高频（右马达）
+        // gilrs 无扳机马达效果类型；play_for 取 1 小时作为“持续”
+        let effect = EffectBuilder::new()
+            .add_effect(BaseEffect {
+                kind: BaseEffectType::Strong {
+                    magnitude: (left * 65535.0) as u16,
+                },
+                scheduling: Replay {
+                    play_for: Ticks::from_ms(3_600_000),
+                    ..Default::default()
+                },
+                envelope: Default::default(),
+            })
+            .add_effect(BaseEffect {
+                kind: BaseEffectType::Weak {
+                    magnitude: (right * 65535.0) as u16,
+                },
+                scheduling: Replay {
+                    play_for: Ticks::from_ms(3_600_000),
+                    ..Default::default()
+                },
+                envelope: Default::default(),
+            })
+            .gamepads(&[gilrs_id])
+            .finish(&mut self.gilrs)
+            .map_err(|e| anyhow!("创建震动效果失败: {e:?}"))?;
+        effect
+            .play()
+            .map_err(|e| anyhow!("播放震动效果失败: {e:?}"))?;
+        self.ff_effect = Some(effect);
+        Ok(())
     }
 
     fn poll_events(&mut self, out: &mut Vec<BackendEvent>) -> Result<()> {

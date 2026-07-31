@@ -350,6 +350,15 @@ export component MainWindow inherits Window {
     in-out property <bool> record-log: false;
     in-out property <bool> settings-open: false;
 
+    // 震动测试
+    in-out property <string> vibration-cap-text: "";
+    in-out property <bool> vib-left: false;
+    in-out property <bool> vib-right: false;
+    in-out property <bool> vib-trigger: false;
+    in-out property <float> vib-left-value: 0.0;
+    in-out property <float> vib-right-value: 0.0;
+    in-out property <float> vib-trigger-value: 0.0;
+
     // ---- 回调 ----
     callback switch-gamepad(int);
     callback clear-history();
@@ -359,6 +368,9 @@ export component MainWindow inherits Window {
     callback set-inner-deadzone(float);
     callback set-outer-deadzone(float);
     callback toggle-record-log(bool);
+    callback set-vibration(float, float, float);
+    callback vibration-test();
+    callback vibration-stop();
 
     VerticalBox {
         padding: 0px;
@@ -418,23 +430,23 @@ export component MainWindow inherits Window {
         height: 46px;
 
         Rectangle {
-            width: 38px;
-            height: 38px;
-            x: (parent.width - 38px) / 2;
-            y: (parent.height - 38px) / 2;
+            width: 42px;
+            height: 42px;
+            x: (parent.width - 42px) / 2;
+            y: (parent.height - 42px) / 2;
 
             TouchArea {
                 // 背景圆（TouchArea 的 has_hover 驱动，仅 hover 时显示）
                 Rectangle {
                     width: 100%;
                     height: 100%;
-                    border-radius: 19px;
+                    border-radius: 21px;
                     background: parent.has_hover ? AppTheme.text-primary.transparentize(75%) : transparent;
                 }
 
                 Text {
                     text: "⚙";
-                    font-size: 19px;
+                    font-size: 21px;
                     width: 100%;
                     height: 100%;
                     color: AppTheme.text-primary;
@@ -592,36 +604,190 @@ export component MainWindow inherits Window {
                     // 右：按钮状态（索引与 ButtonIdx 对齐：
                     // 0-3 ABXY / 4-5 LB RB / 6-7 Back Start / 8-9 L3 R3 / 10-13 DPad / 14-15 LT RT）
                     Card {
-                        title: "按钮状态";
+                        title: "按钮状态 + 震动测试";
                         width: 300px;
 
-                        GridLayout {
-                            spacing: 5px;
-                            padding: 3px;
+                        VerticalLayout {
+                            spacing: 8px;
 
-                            Row {
-                                PadButton { label: buttons[0].label; is-pressed: buttons[0].is-pressed; value: buttons[0].value; }
-                                PadButton { label: buttons[1].label; is-pressed: buttons[1].is-pressed; value: buttons[1].value; }
-                                PadButton { label: buttons[2].label; is-pressed: buttons[2].is-pressed; value: buttons[2].value; }
-                                PadButton { label: buttons[3].label; is-pressed: buttons[3].is-pressed; value: buttons[3].value; }
+                            // ---- 震动测试区（能力随协议显示） ----
+                            Rectangle {
+                                border-radius: 7px;
+                                background: AppTheme.surface-dark.transparentize(50%);
+
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "🎮 震动测试: " + vibration-cap-text;
+                                        font-size: 11px;
+                                        color: vibration-cap-text == "" ? AppTheme.text-secondary : AppTheme.text-primary;
+                                    }
+
+                                    if vib-left: HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: "左马达";
+                                            font-size: 11px;
+                                            width: 42px;
+                                            color: AppTheme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        Slider {
+                                            horizontal-stretch: 1;
+                                            minimum: 0.0;
+                                            maximum: 1.0;
+                                            value: vib-left-value;
+                                            changed(v) => {
+                                                vib-left-value = v;
+                                                set-vibration(vib-left-value, vib-right-value, vib-trigger-value);
+                                            }
+                                        }
+                                        Text {
+                                            text: Math.round(vib-left-value * 100) + "%";
+                                            font-size: 10px;
+                                            width: 34px;
+                                            color: AppTheme.text-primary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    if vib-right: HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: "右马达";
+                                            font-size: 11px;
+                                            width: 42px;
+                                            color: AppTheme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        Slider {
+                                            horizontal-stretch: 1;
+                                            minimum: 0.0;
+                                            maximum: 1.0;
+                                            value: vib-right-value;
+                                            changed(v) => {
+                                                vib-right-value = v;
+                                                set-vibration(vib-left-value, vib-right-value, vib-trigger-value);
+                                            }
+                                        }
+                                        Text {
+                                            text: Math.round(vib-right-value * 100) + "%";
+                                            font-size: 10px;
+                                            width: 34px;
+                                            color: AppTheme.text-primary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    if vib-trigger: HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: "扳机马达";
+                                            font-size: 11px;
+                                            width: 42px;
+                                            color: AppTheme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        Slider {
+                                            horizontal-stretch: 1;
+                                            minimum: 0.0;
+                                            maximum: 1.0;
+                                            value: vib-trigger-value;
+                                            changed(v) => {
+                                                vib-trigger-value = v;
+                                                set-vibration(vib-left-value, vib-right-value, vib-trigger-value);
+                                            }
+                                        }
+                                        Text {
+                                            text: Math.round(vib-trigger-value * 100) + "%";
+                                            font-size: 10px;
+                                            width: 34px;
+                                            color: AppTheme.text-primary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    if vib-left || vib-right || vib-trigger: HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            width: 86px;
+                                            height: 26px;
+                                            border-radius: 6px;
+                                            background: AppTheme.primary-color;
+
+                                            Text {
+                                                text: "⚡ 测试 1 秒";
+                                                font-size: 11px;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                color: white;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+
+                                            TouchArea {
+                                                clicked => { vibration-test(); }
+                                            }
+                                        }
+                                        Rectangle {
+                                            width: 60px;
+                                            height: 26px;
+                                            border-radius: 6px;
+                                            background: AppTheme.danger-color;
+
+                                            Text {
+                                                text: "■ 停止";
+                                                font-size: 11px;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                color: white;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+
+                                            TouchArea {
+                                                clicked => { vibration-stop(); }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            Row {
-                                PadButton { label: buttons[4].label; is-pressed: buttons[4].is-pressed; value: buttons[4].value; }
-                                PadButton { label: buttons[5].label; is-pressed: buttons[5].is-pressed; value: buttons[5].value; }
-                                PadButton { label: buttons[14].label; is-pressed: buttons[14].is-pressed; value: buttons[14].value; }
-                                PadButton { label: buttons[15].label; is-pressed: buttons[15].is-pressed; value: buttons[15].value; }
+
+                            Rectangle {
+                                height: 1px;
+                                background: AppTheme.border-color.transparentize(60%);
                             }
-                            Row {
-                                PadButton { label: buttons[6].label; is-pressed: buttons[6].is-pressed; value: buttons[6].value; }
-                                PadButton { label: buttons[7].label; is-pressed: buttons[7].is-pressed; value: buttons[7].value; }
-                                PadButton { label: buttons[8].label; is-pressed: buttons[8].is-pressed; value: buttons[8].value; }
-                                PadButton { label: buttons[9].label; is-pressed: buttons[9].is-pressed; value: buttons[9].value; }
-                            }
-                            Row {
-                                PadButton { label: buttons[10].label; is-pressed: buttons[10].is-pressed; value: buttons[10].value; }
-                                PadButton { label: buttons[11].label; is-pressed: buttons[11].is-pressed; value: buttons[11].value; }
-                                PadButton { label: buttons[12].label; is-pressed: buttons[12].is-pressed; value: buttons[12].value; }
-                                PadButton { label: buttons[13].label; is-pressed: buttons[13].is-pressed; value: buttons[13].value; }
+
+                            GridLayout {
+                                spacing: 5px;
+                                padding: 3px;
+
+                                Row {
+                                    PadButton { label: buttons[0].label; is-pressed: buttons[0].is-pressed; value: buttons[0].value; }
+                                    PadButton { label: buttons[1].label; is-pressed: buttons[1].is-pressed; value: buttons[1].value; }
+                                    PadButton { label: buttons[2].label; is-pressed: buttons[2].is-pressed; value: buttons[2].value; }
+                                    PadButton { label: buttons[3].label; is-pressed: buttons[3].is-pressed; value: buttons[3].value; }
+                                }
+                                Row {
+                                    PadButton { label: buttons[4].label; is-pressed: buttons[4].is-pressed; value: buttons[4].value; }
+                                    PadButton { label: buttons[5].label; is-pressed: buttons[5].is-pressed; value: buttons[5].value; }
+                                    PadButton { label: buttons[14].label; is-pressed: buttons[14].is-pressed; value: buttons[14].value; }
+                                    PadButton { label: buttons[15].label; is-pressed: buttons[15].is-pressed; value: buttons[15].value; }
+                                }
+                                Row {
+                                    PadButton { label: buttons[6].label; is-pressed: buttons[6].is-pressed; value: buttons[6].value; }
+                                    PadButton { label: buttons[7].label; is-pressed: buttons[7].is-pressed; value: buttons[7].value; }
+                                    PadButton { label: buttons[8].label; is-pressed: buttons[8].is-pressed; value: buttons[8].value; }
+                                    PadButton { label: buttons[9].label; is-pressed: buttons[9].is-pressed; value: buttons[9].value; }
+                                }
+                                Row {
+                                    PadButton { label: buttons[10].label; is-pressed: buttons[10].is-pressed; value: buttons[10].value; }
+                                    PadButton { label: buttons[11].label; is-pressed: buttons[11].is-pressed; value: buttons[11].value; }
+                                    PadButton { label: buttons[12].label; is-pressed: buttons[12].is-pressed; value: buttons[12].value; }
+                                    PadButton { label: buttons[13].label; is-pressed: buttons[13].is-pressed; value: buttons[13].value; }
+                                }
                             }
                         }
                     }
@@ -723,7 +889,7 @@ export component MainWindow inherits Window {
                             background: record-log ? AppTheme.success-color : AppTheme.surface-light;
 
                             Text {
-                                text: record-log ? "● 记录中" : "○ 记录日志";
+                                text: record-log ? "● 记录中" : "○ 暂停记录";
                                 font-size: 13px;
                                 width: parent.width;
                                 height: parent.height;
@@ -744,8 +910,9 @@ export component MainWindow inherits Window {
 
     // 设置面板
     settings-popup := PopupWindow {
-        x: 380px;
-        y: 120px;
+        // 位于设置按钮左下方（按钮在右上角：右缘 - 弹窗宽 - 按钮宽 - 边距）
+        x: parent.width - 360px - 46px - 8px;
+        y: 54px;
         width: 360px;
         height: 540px;
 

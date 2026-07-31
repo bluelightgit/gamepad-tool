@@ -160,6 +160,33 @@ pub struct PowerInfo {
     pub wireless: bool,
 }
 
+/// 震动能力（按设备/后端；UI 据此决定显示哪些马达滑杆）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VibrationCapability {
+    /// 后端+设备是否支持震动
+    pub supported: bool,
+    /// 左马达（低频）
+    pub left_motor: bool,
+    /// 右马达（高频）
+    pub right_motor: bool,
+    /// 扳机马达（LT/RT 震动，WGI Xbox 系才有）
+    pub trigger_motors: bool,
+    /// 能力说明（UI 提示用）
+    pub description: &'static str,
+}
+
+impl VibrationCapability {
+    pub const fn unsupported() -> Self {
+        Self {
+            supported: false,
+            left_motor: false,
+            right_motor: false,
+            trigger_motors: false,
+            description: "当前设备/后端不支持震动",
+        }
+    }
+}
+
 /// 历史数据点
 #[derive(Debug, Clone)]
 pub struct GamepadHistoryPoint {

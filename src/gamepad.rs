@@ -19,6 +19,7 @@ use crate::backend::InputBackend;
 use crate::stats::GamepadAnalyzer;
 use crate::types::{
     BackendEvent, DeviceDescriptor, DeviceId, GamepadHistoryPoint, InputSnapshot,
+    VibrationCapability,
 };
 use anyhow::{Context, Result};
 use log::{debug, error, info, warn};
@@ -45,6 +46,8 @@ pub struct DeviceEntry {
     pub stats: crate::stats::AnalyzerStats,
     pub history: Vec<GamepadHistoryPoint>,
     pub connected: bool,
+    /// 震动能力（Connected 时由后端查询，UI 据此显示滑杆）
+    pub vibration: VibrationCapability,
 }
 
 impl DeviceEntry {
@@ -66,8 +69,8 @@ pub struct GamepadManager {
     backend: Box<dyn InputBackend + Send>,
     /// 共享设备状态（采集线程写，UI 读）
     devices: Arc<RwLock<HashMap<DeviceId, DeviceEntry>>>,
-    /// 活跃设备 ID
-    active_device: AtomicU32,
+    /// 活跃设备 ID（Arc 共享给采集线程，用于定位震动目标）
+    active_device: Arc<AtomicU32>,
     running: Arc<AtomicBool>,
     collector: Option<JoinHandle<()>>,
     /// "清空历史"请求队列（UI → 采集线程）
@@ -77,6 +80,8 @@ pub struct GamepadManager {
     record_log: Arc<AtomicBool>,
     /// 创建后端时是否启用虚拟调试手柄
     debug_virtual: bool,
+    /// 震动指令（UI 写入，采集线程应用到后端）
+    vibration_cmd: Arc<RwLock<[f32; 4]>>,
 }
 
 impl GamepadManager {
@@ -87,13 +92,14 @@ impl GamepadManager {
         Ok(Self {
             backend,
             devices: Arc::new(RwLock::new(HashMap::new())),
-            active_device: AtomicU32::new(0),
+            active_device: Arc::new(AtomicU32::new(0)),
             running: Arc::new(AtomicBool::new(false)),
             collector: None,
             clear_requests: Arc::new(Mutex::new(Vec::new())),
             backend_name,
             record_log: Arc::new(AtomicBool::new(true)),
             debug_virtual,
+            vibration_cmd: Arc::new(RwLock::new([0.0; 4])),
         })
     }
 
@@ -110,9 +116,11 @@ impl GamepadManager {
             Box::new(UnavailableBackend) as Box<dyn InputBackend + Send>,
         );
         let devices = self.devices.clone();
+        let active_device = self.active_device.clone();
         let running = self.running.clone();
         let clear_requests = self.clear_requests.clone();
         let record_log = self.record_log.clone();
+        let vibration_cmd = self.vibration_cmd.clone();
 
         self.collector = Some(
             std::thread::Builder::new()
@@ -122,6 +130,7 @@ impl GamepadManager {
                     let mut analyzers: HashMap<DeviceId, GamepadAnalyzer> = HashMap::new();
                     let mut last_publish = Instant::now();
                     let mut last_rate_update = Instant::now();
+                    let mut last_vibration = [0.0f32; 4];
 
                     loop {
                         if !running.load(Ordering::Relaxed) {
@@ -154,6 +163,8 @@ impl GamepadManager {
                             match event {
                                 BackendEvent::Connected(desc) => {
                                     info!("设备接入: {} (id={})", desc.name, desc.id);
+                                    let vib = backend.vibration_capability(desc.id);
+                                    debug!("设备 {} 震动能力: {}", desc.name, vib.description);
                                     let analyzer = GamepadAnalyzer::new(
                                         HISTORY_CAP,
                                         DIRECTION_SECTORS,
@@ -169,6 +180,7 @@ impl GamepadManager {
                                             stats: Default::default(),
                                             history: Vec::new(),
                                             connected: true,
+                                            vibration: vib,
                                         },
                                     );
                                 }
@@ -189,22 +201,41 @@ impl GamepadManager {
                             }
                         }
 
-                        // 记录日志开关同步：关闭时停止轨迹/统计记录并清空历史
+                        // 记录日志开关同步：关闭时停止轨迹/统计记录（数据保留，冻结显示）
                         let recording = record_log.load(Ordering::Relaxed);
                         for analyzer in analyzers.values_mut() {
                             analyzer.set_recording(recording);
                         }
-                        if !recording {
-                            let has_history =
-                                analyzers.values().any(|a| !a.history.is_empty());
-                            if has_history {
-                                for analyzer in analyzers.values_mut() {
-                                    analyzer.reset();
-                                }
-                                let mut map = devices.write().unwrap();
-                                for entry in map.values_mut() {
-                                    entry.history.clear();
-                                    entry.stats = Default::default();
+
+                        // 应用震动指令（仅活跃设备；值变化才调用后端，避免刷屏）
+                        {
+                            let cmd = *vibration_cmd.read().unwrap();
+                            if cmd != last_vibration {
+                                last_vibration = cmd;
+                                let target = active_device.load(Ordering::Relaxed);
+                                if let Some(dev) = devices
+                                    .read()
+                                    .unwrap()
+                                    .values()
+                                    .find(|e| {
+                                        e.descriptor.id == target
+                                            && e.connected
+                                            && e.vibration.supported
+                                    })
+                                {
+                                    if let Err(e) = backend.set_vibration(
+                                        dev.descriptor.id,
+                                        cmd[0],
+                                        cmd[1],
+                                        cmd[2],
+                                        cmd[3],
+                                    ) {
+                                        warn!("设置震动失败: {e}");
+                                    }
+                                } else if cmd != [0.0; 4] {
+                                    // 无可用设备：清空指令
+                                    *vibration_cmd.write().unwrap() = [0.0; 4];
+                                    last_vibration = [0.0; 4];
                                 }
                             }
                         }
@@ -224,7 +255,7 @@ impl GamepadManager {
                             let mut map = devices.write().unwrap();
                             for (id, entry) in map.iter_mut() {
                                 if entry.connected {
-                                    if let Some(analyzer) = analyzers.get(id) {
+                                    if let Some(analyzer) = analyzers.get_mut(id) {
                                         entry.snapshot = analyzer.snapshot().clone();
                                         entry.stats = analyzer.stats();
                                         entry.history = analyzer.history.iter().cloned().collect();
@@ -281,6 +312,17 @@ impl GamepadManager {
     /// 当前记录状态
     pub fn record_log(&self) -> bool {
         self.record_log.load(Ordering::Relaxed)
+    }
+
+    /// 设置活跃设备的震动（值 0.0-1.0：左/右/左扳机/右扳机）
+    ///
+    /// UI 滑块拖动时调用；采集线程把变化应用到后端（静止手柄/不支持后端忽略）。
+    pub fn set_vibration(&self, left: f32, right: f32, left_trigger: f32, right_trigger: f32) {
+        let mut cmd = self.vibration_cmd.write().unwrap();
+        cmd[0] = left.clamp(0.0, 1.0);
+        cmd[1] = right.clamp(0.0, 1.0);
+        cmd[2] = left_trigger.clamp(0.0, 1.0);
+        cmd[3] = right_trigger.clamp(0.0, 1.0);
     }
 
     /// 后端名称

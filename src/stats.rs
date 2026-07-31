@@ -396,6 +396,8 @@ pub struct GamepadAnalyzer {
     sectors: usize,
     /// 记录日志开关（false = 只更新实时快照）
     recording: bool,
+    /// 记录关闭时缓存的最后统计（冻结显示，避免 drop_rate 等随挂起时长漂移）
+    frozen_stats: Option<AnalyzerStats>,
 }
 
 impl GamepadAnalyzer {
@@ -414,6 +416,7 @@ impl GamepadAnalyzer {
             window_events: 0,
             sectors,
             recording: true,
+            frozen_stats: None,
         }
     }
 
@@ -497,6 +500,12 @@ impl GamepadAnalyzer {
         self.recording = recording;
         // 开关切换时断开间隔链，避免恢复时产生超大间隔
         self.last_event_time = None;
+        if !recording {
+            // 首次关闭时冻结当前统计，之后保持显示关闭前的值
+            self.frozen_stats = Some(self.compute_stats());
+        } else {
+            self.frozen_stats = None;
+        }
     }
 
     fn push_history(&mut self, now: Instant, lx: f32, ly: f32, rx: f32, ry: f32) {
@@ -519,8 +528,23 @@ impl GamepadAnalyzer {
         &self.snapshot
     }
 
-    /// 汇总统计输出
-    pub fn stats(&self) -> AnalyzerStats {
+    /// 汇总统计输出（记录关闭时返回冻结值，保证 UI 停止记录后数据不消失）
+    pub fn stats(&mut self) -> AnalyzerStats {
+        if !self.recording {
+            if let Some(frozen) = &self.frozen_stats {
+                return frozen.clone();
+            }
+            let s = self.compute_stats();
+            self.frozen_stats = Some(s.clone());
+            return s;
+        }
+        let s = self.compute_stats();
+        self.frozen_stats = Some(s.clone());
+        s
+    }
+
+    /// 计算当前统计（不缓存）
+    fn compute_stats(&self) -> AnalyzerStats {
         let interval = self.intervals.snapshot();
         let data_hz = interval.avg_rate_hz;
 
@@ -563,6 +587,7 @@ impl GamepadAnalyzer {
         self.intervals.clear();
         self.window_start = Instant::now();
         self.window_events = 0;
+        self.frozen_stats = None;
     }
 
     pub fn sectors(&self) -> usize {

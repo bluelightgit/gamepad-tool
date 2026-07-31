@@ -28,6 +28,10 @@ struct UiState {
     config_path: String,
     /// 配置快照（设置回调修改后落盘）
     config: AppConfig,
+    /// 震动滑杆值（保留给"测试"按钮结束后恢复）
+    vib_left: f32,
+    vib_right: f32,
+    vib_trigger: f32,
 }
 
 impl UiState {
@@ -44,6 +48,9 @@ impl UiState {
             fps: 0.0,
             config_path,
             config,
+            vib_left: 0.0,
+            vib_right: 0.0,
+            vib_trigger: 0.0,
         }
     }
 
@@ -79,7 +86,6 @@ impl UiState {
             let ids: HashSet<u32> = manager.device_ids().into_iter().collect();
             let has_gamepad = manager.has_devices();
             let active_entry = manager.active_entry();
-            let record_log = manager.record_log();
 
             // 设备列表 diff（在锁外更新模型，避免借用冲突）
             drop(manager);
@@ -87,7 +93,8 @@ impl UiState {
             window.set_has_gamepad(has_gamepad);
 
             if let Some(entry) = active_entry {
-                update_active_device(window, &entry, self.fps, record_log);
+                Self::update_active_device(window, &entry, self.fps);
+                self.sync_vibration(window, &entry);
             } else {
                 // 无活跃设备：摇杆归零、轨迹清空
                 window.set_left_stick(JoystickPosition { x: 0.0, y: 0.0 });
@@ -147,13 +154,40 @@ impl UiState {
             }
         }
     }
-}
 
-/// 更新活跃设备的实时数据（摇杆/按钮/轨迹/统计）
-///
-/// record_log = false 时：实时状态（摇杆/按钮）照常，轨迹与统计卡清空
-/// （记录日志关闭 = 不再记录，实时显示仍可用）
-fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32, record_log: bool) {
+    /// 同步震动能力到 UI（活跃设备；无设备/不支持时禁用滑杆）
+    fn sync_vibration(&mut self, window: &MainWindow, entry: &DeviceEntry) {
+        let vib = &entry.vibration;
+        window.set_vibration_cap_text(SharedString::from(if vib.supported {
+            vib.description
+        } else {
+            "当前设备/后端不支持震动"
+        }));
+        // 无设备或能力不足时自动归零（防残留震动）
+        if !vib.supported && (self.vib_left > 0.0 || self.vib_right > 0.0 || self.vib_trigger > 0.0) {
+            self.vib_left = 0.0;
+            self.vib_right = 0.0;
+            self.vib_trigger = 0.0;
+            if let Some(m) = &self.manager {
+                if let Ok(gm) = m.read() {
+                    gm.set_vibration(0.0, 0.0, 0.0, 0.0);
+                }
+            }
+        }
+        window.set_vib_left(vib.left_motor);
+        window.set_vib_right(vib.right_motor);
+        window.set_vib_trigger(vib.trigger_motors);
+        window.set_vib_left_value(self.vib_left);
+        window.set_vib_right_value(self.vib_right);
+        window.set_vib_trigger_value(self.vib_trigger);
+    }
+
+    /// 更新活跃设备的实时数据（摇杆/按钮/轨迹/统计）
+    ///
+    /// 记录日志关闭时轨迹/统计由 analyzer 冻结（不再变化但保留显示）；
+    /// 实时状态（摇杆/按钮）始终更新。
+    /// 更新活跃设备的实时数据（摇杆/按钮/轨迹/统计）
+    fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32) {
     let s = &entry.snapshot;
 
     // 摇杆
@@ -182,20 +216,18 @@ fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32, reco
         buttons.set_row_data(i, updated);
     }
 
-    // 轨迹（全量重建，200 点 × 16ms 开销可忽略；记录关闭时清空）
+    // 轨迹（全量重建，200 点 × 16ms 开销可忽略；记录关闭时 analyzer 冻结不再增长）
     let left = slint::VecModel::<HistoryPoint>::default();
     let right = slint::VecModel::<HistoryPoint>::default();
-    if record_log {
-        for p in &entry.history {
-            left.push(HistoryPoint {
-                x: p.position.0,
-                y: p.position.1,
-            });
-            right.push(HistoryPoint {
-                x: p.position.2,
-                y: p.position.3,
-            });
-        }
+    for p in &entry.history {
+        left.push(HistoryPoint {
+            x: p.position.0,
+            y: p.position.1,
+        });
+        right.push(HistoryPoint {
+            x: p.position.2,
+            y: p.position.3,
+        });
     }
     window.set_left_trail(Rc::new(left).into());
     window.set_right_trail(Rc::new(right).into());
@@ -209,39 +241,20 @@ fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32, reco
     window.set_performance(PerformanceData {
         fps,
         memory_mb: 0.0, // TODO P4: 接入真实内存测量
-        rate_avg: if record_log { rate_avg } else { 0.0 },
-        rate_min: if record_log {
-            interval.min_rate_hz.unwrap_or(0.0) as f32
-        } else {
-            0.0
-        },
-        rate_max: if record_log {
-            interval.max_rate_hz.unwrap_or(0.0) as f32
-        } else {
-            0.0
-        },
-        avg_interval_ms: if record_log {
-            interval.avg_interval_us.map(|v| v / 1000.0).unwrap_or(0.0) as f32
-        } else {
-            0.0
-        },
-        error_l: if record_log {
-            st.left_circularity.map(|v| v as f32).unwrap_or(-1.0)
-        } else {
-            -1.0
-        },
-        error_r: if record_log {
-            st.right_circularity.map(|v| v as f32).unwrap_or(-1.0)
-        } else {
-            -1.0
-        },
-        sample_hz: if record_log { st.data_hz.unwrap_or(0.0) as f32 } else { 0.0 },
-        drop_rate: if record_log { st.drop_rate.map(|v| v as f32).unwrap_or(-1.0) } else { -1.0 },
-        coverage_l: if record_log { st.left_coverage } else { 0.0 },
-        coverage_r: if record_log { st.right_coverage } else { 0.0 },
-        circle_samples_l: if record_log { st.left_circle_samples as i32 } else { 0 },
-        circle_samples_r: if record_log { st.right_circle_samples as i32 } else { 0 },
+        rate_avg,
+        rate_min: interval.min_rate_hz.unwrap_or(0.0) as f32,
+        rate_max: interval.max_rate_hz.unwrap_or(0.0) as f32,
+        avg_interval_ms: interval.avg_interval_us.map(|v| v / 1000.0).unwrap_or(0.0) as f32,
+        error_l: st.left_circularity.map(|v| v as f32).unwrap_or(-1.0),
+        error_r: st.right_circularity.map(|v| v as f32).unwrap_or(-1.0),
+        sample_hz: st.data_hz.unwrap_or(0.0) as f32,
+        drop_rate: st.drop_rate.map(|v| v as f32).unwrap_or(-1.0),
+        coverage_l: st.left_coverage,
+        coverage_r: st.right_coverage,
+        circle_samples_l: st.left_circle_samples as i32,
+        circle_samples_r: st.right_circle_samples as i32,
     });
+}
 }
 
 /// 主窗口控制器
@@ -460,6 +473,62 @@ impl MainWindowController {
                 if let Some(m) = &state.borrow().manager {
                     if let Ok(gm) = m.read() {
                         gm.set_record_log(on);
+                    }
+                }
+            }
+        });
+
+        // 震动滑块：左/右/扳机（0.0-1.0），拖动即生效
+        self.window.on_set_vibration({
+            let state = state.clone();
+            move |left, right, trigger| {
+                let mut s = state.borrow_mut();
+                s.vib_left = left;
+                s.vib_right = right;
+                s.vib_trigger = trigger;
+                if let Some(m) = &s.manager {
+                    if let Ok(gm) = m.read() {
+                        gm.set_vibration(left, right, trigger, trigger);
+                    }
+                }
+            }
+        });
+
+        // 震动测试：60% 强度震 1 秒，结束后恢复滑杆值
+        self.window.on_vibration_test({
+            let state = state.clone();
+            move || {
+                let (l, r, t) = {
+                    let s = state.borrow();
+                    (s.vib_left, s.vib_right, s.vib_trigger)
+                };
+                if let Some(m) = &state.borrow().manager {
+                    if let Ok(gm) = m.read() {
+                        gm.set_vibration(0.6, 0.6, 0.6, 0.6);
+                    }
+                }
+                let state2 = state.clone();
+                slint::Timer::single_shot(Duration::from_secs(1), move || {
+                    let mut s = state2.borrow_mut();
+                    s.vib_left = l;
+                    s.vib_right = r;
+                    s.vib_trigger = t;
+                    if let Some(m) = &s.manager {
+                        if let Ok(gm) = m.read() {
+                            gm.set_vibration(l, r, t, t);
+                        }
+                    }
+                });
+            }
+        });
+
+        // 停止震动（滑杆值保留，不清零）
+        self.window.on_vibration_stop({
+            let state = state.clone();
+            move || {
+                if let Some(m) = &state.borrow().manager {
+                    if let Ok(gm) = m.read() {
+                        gm.set_vibration(0.0, 0.0, 0.0, 0.0);
                     }
                 }
             }

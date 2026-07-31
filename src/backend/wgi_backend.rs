@@ -18,12 +18,13 @@
 use crate::backend::InputBackend;
 use crate::types::{
     Axis, BackendEvent, ButtonIdx, DeviceDescriptor, DeviceId, PowerInfo, PowerLevel,
+    VibrationCapability,
 };
 use anyhow::Result;
 use log::{info, warn};
 use std::time::Instant;
 use windows::Gaming::Input::{
-    Gamepad as WgiGamepad, GamepadButtons, GamepadReading, RawGameController,
+    Gamepad as WgiGamepad, GamepadButtons, GamepadReading, GamepadVibration, RawGameController,
 };
 
 /// 轴变化阈值（消除微抖/噪声事件风暴，约 0.5% 行程）
@@ -169,15 +170,17 @@ impl WgiBackend {
             };
         };
         let is_wireless = controller.IsWireless().unwrap_or(false);
-        // 蓝牙/无线手柄的 IsWireless 在部分设备上不可靠（返回 false），
-        // 用电池状态佐证：放电/充电/部分充电 = 有电池 = 无线
+        // 连接方式判定（实测修正）：
+        // - Discharging（放电）= 无线手柄在使用中 → 无线
+        // - Charging（充电）= 当前由 USB 供电充电 → 有线（Xbox 无线手柄插 USB 时
+        //   IsWireless 也可能为 true，会把有线误判成无线，故以充电状态为准）
+        // - 其他（Idle/NotPresent/Unknown）= 无充电/放电信号，依赖 IsWireless
         let battery_status = report.Status().unwrap_or_default();
-        let has_battery = matches!(
-            battery_status,
-            windows::System::Power::BatteryStatus::Discharging
-                | windows::System::Power::BatteryStatus::Charging
-        );
-        let wireless = is_wireless || has_battery;
+        let wireless = match battery_status {
+            windows::System::Power::BatteryStatus::Discharging => true,
+            windows::System::Power::BatteryStatus::Charging => false,
+            _ => is_wireless,
+        };
         let design = report
             .DesignCapacityInMilliwattHours()
             .ok()
@@ -371,5 +374,39 @@ impl InputBackend for WgiBackend {
         self.rate_events = 0;
         self.rate_window_start = Instant::now();
         rate
+    }
+
+    fn vibration_capability(&mut self, device: DeviceId) -> VibrationCapability {
+        // 标准 Xbox 类设备（本后端只接入此类）默认 4 马达（左右 + 扳机）
+        if self.devices.iter().any(|d| d.device_id == device) {
+            VibrationCapability {
+                supported: true,
+                left_motor: true,
+                right_motor: true,
+                trigger_motors: true,
+                description: "WGI：4 马达（左右 + 扳机）",
+            }
+        } else {
+            VibrationCapability::unsupported()
+        }
+    }
+
+    fn set_vibration(
+        &mut self,
+        device: DeviceId,
+        left: f32,
+        right: f32,
+        left_trigger: f32,
+        right_trigger: f32,
+    ) -> Result<()> {
+        if let Some(dev) = self.devices.iter_mut().find(|d| d.device_id == device) {
+            dev.gamepad.SetVibration(GamepadVibration {
+                LeftMotor: f64::from(left.clamp(0.0, 1.0)),
+                RightMotor: f64::from(right.clamp(0.0, 1.0)),
+                LeftTrigger: f64::from(left_trigger.clamp(0.0, 1.0)),
+                RightTrigger: f64::from(right_trigger.clamp(0.0, 1.0)),
+            })?;
+        }
+        Ok(())
     }
 }
