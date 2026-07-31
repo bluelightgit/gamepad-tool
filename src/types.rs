@@ -48,6 +48,28 @@ impl ButtonIdx {
     pub fn index(self) -> usize {
         self as usize
     }
+
+    /// 从索引还原（0..16 之外回退到 A）
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::A,
+            1 => Self::B,
+            2 => Self::X,
+            3 => Self::Y,
+            4 => Self::LeftShoulder,
+            5 => Self::RightShoulder,
+            6 => Self::Back,
+            7 => Self::Start,
+            8 => Self::LeftThumb,
+            9 => Self::RightThumb,
+            10 => Self::DPadUp,
+            11 => Self::DPadDown,
+            12 => Self::DPadLeft,
+            13 => Self::DPadRight,
+            14 => Self::LeftTrigger,
+            _ => Self::RightTrigger,
+        }
+    }
 }
 
 /// 后端事件（统一事件模型：静止时无事件）

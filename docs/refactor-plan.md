@@ -11,13 +11,14 @@
 
 | 项 | 状态 |
 |---|---|
-| 输入层 | ✅ gilrs（默认 WGI，RawGameController+SDL 映射，支持 PS/Switch 等）+ XInput（运行时 `--backend` 切换） |
+| 输入层 | ✅ **WGI 直连（默认，无 8ms 采样上限/无 4 槽限制/按钮映射正确）** + gilrs（SDL 映射，支持非 Xbox）+ XInput（运行时 `--backend` 切换） |
 | 线程模型 | ✅ 采集线程（1ms 轮询事件流）+ Arc\<RwLock\> 共享快照 + UI 16ms 只读 |
 | 统计模块 | ✅ src/stats.rs 增量 O(1)：轮询率（含 P50/P95/P99）、8 扇区方向、圆度误差、coverage、squareness、静止漂移、丢帧率 |
 | 单元测试 | ✅ 10 个全部通过（含 NTP 回滚、窗口滚动、分位数、方形门） |
 | 编译 | ✅ 0 警告（含 debug_virtual_pad feature） |
 | UI | ✅ 16 按钮带进度条、摇杆轨迹（点带渐隐）+死区内外圈、6+ 统计卡、热插拔、无手柄/错误横幅、设置面板（帧率/日志/死区/记录） |
 | 待办 P3 尾项 | 设置回调落库 config、i18n、记录日志导出 |
+| 待办 P2 | WGI 直连后端接入非标准 HID 设备（DS4/DualSense 等，SDL 映射） |
 | 待办 P4 | 真实内存/帧率测量、release 打包 |
 
 ### 改造后代码结构

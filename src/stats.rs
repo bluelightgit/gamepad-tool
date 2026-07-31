@@ -371,6 +371,9 @@ pub struct AnalyzerStats {
     /// 数据事件率（= 平均速率）与后端报告率
     pub data_hz: Option<f64>,
     pub sample_hz: Option<f64>,
+    /// 后端真实报告率（WGI 用 reading timestamp 变化率 / XInput 用 packet 率，
+    /// 采集线程每 ~500ms 动态更新；手柄静止时无报告 → None）
+    pub report_hz: Option<f64>,
     /// 丢帧率（1 - 事件数 / 期望采样数），后端不提供报告率时为 None
     pub drop_rate: Option<f64>,
 }
@@ -386,6 +389,8 @@ pub struct GamepadAnalyzer {
     last_event_time: Option<Instant>,
     /// 期望报告率（XInput 提供；gilrs 无 → None）
     expected_hz: Option<f64>,
+    /// 动态报告率（take_report_rate 每 ~500ms 刷新）
+    report_rate: Option<f64>,
     window_start: Instant,
     window_events: u64,
     sectors: usize,
@@ -402,6 +407,7 @@ impl GamepadAnalyzer {
             history_cap: history_cap.min(500),
             last_event_time: None,
             expected_hz,
+            report_rate: None,
             window_start: Instant::now(),
             window_events: 0,
             sectors,
@@ -474,6 +480,11 @@ impl GamepadAnalyzer {
         });
     }
 
+    /// 更新后端动态报告率（采集线程每 ~500ms 调用）
+    pub fn set_report_rate(&mut self, hz: Option<f64>) {
+        self.report_rate = hz;
+    }
+
     /// 最新快照引用
     pub fn snapshot(&self) -> &InputSnapshot {
         &self.snapshot
@@ -510,6 +521,7 @@ impl GamepadAnalyzer {
             right_drift: self.right_radius.center_drift(),
             data_hz,
             sample_hz: self.expected_hz,
+            report_hz: self.report_rate,
             drop_rate,
         }
     }

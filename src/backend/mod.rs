@@ -1,13 +1,16 @@
 //! 输入后端抽象层
 //!
 //! `InputBackend` 统一事件模型（`BackendEvent`），后端之间可运行时切换：
-//! - `GilrsBackend`（默认）：gilrs 0.11，Windows 上走 WGI（Windows.Gaming.Input），
-//!   支持 PS/Switch 等非 Xbox 设备（RawGameController + SDL 映射）
-//! - `XInputBackend`：windows-rs XInput，仅 XInput 兼容设备，最多 4 槽位（保留用于对比/兼容）
+//! - `WgiBackend`（默认）：Windows.Gaming.Input 直连，无 8ms 采样上限（真实报告率）、
+//!   无 4 手柄限制、按钮映射直接正确；仅标准 Xbox 类设备
+//! - `GilrsBackend`：gilrs 0.11，Windows 上走 WGI，支持 PS/Switch 等非 Xbox 设备
+//!   （RawGameController + SDL 映射），但报告率受 gilrs 内置 8ms 采样钳制（≤125Hz）
+//! - `XInputBackend`：windows-rs XInput，仅 XInput 兼容设备，最多 4 槽位（保留对比/兼容）
 //!
 //! 事件语义：**只在值变化时产生事件**（静止 = 无事件），与统计模块的"只记录运动点"设计一致。
 
 pub mod gilrs_backend;
+pub mod wgi_backend;
 pub mod xinput_backend;
 
 use crate::types::BackendEvent;
@@ -16,7 +19,9 @@ use anyhow::Result;
 /// 后端类型（运行时切换）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
-    /// gilrs（默认，Windows 上 WGI）
+    /// WGI 直连（默认）
+    Wgi,
+    /// gilrs（支持非 Xbox 设备的 SDL 映射）
     Gilrs,
     /// XInput
     XInput,
@@ -25,6 +30,7 @@ pub enum BackendKind {
 impl BackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            BackendKind::Wgi => "wgi",
             BackendKind::Gilrs => "gilrs",
             BackendKind::XInput => "xinput",
         }
@@ -32,7 +38,8 @@ impl BackendKind {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
-            "gilrs" | "wgi" => Some(BackendKind::Gilrs),
+            "wgi" => Some(BackendKind::Wgi),
+            "gilrs" => Some(BackendKind::Gilrs),
             "xinput" => Some(BackendKind::XInput),
             _ => None,
         }
@@ -67,8 +74,8 @@ pub trait InputBackend: Send {
 /// 创建后端实例
 pub fn create_backend(kind: BackendKind, debug_virtual: bool) -> Result<Box<dyn InputBackend>> {
     match kind {
+        BackendKind::Wgi => Ok(Box::new(wgi_backend::WgiBackend::new()?)),
         BackendKind::Gilrs => Ok(Box::new(gilrs_backend::GilrsBackend::new()?)),
         BackendKind::XInput => Ok(Box::new(xinput_backend::XInputBackend::new(debug_virtual)?)),
     }
 }
-

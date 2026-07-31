@@ -167,16 +167,19 @@ fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32) {
     // 性能统计
     let st = &entry.stats;
     let interval = &st.interval;
+    // 轮询率：优先显示后端真实报告率（WGI timestamp / XInput packet），
+    // 无报告数据（静止）时回退到事件率
+    let rate_avg = st.report_hz.or(interval.avg_rate_hz).unwrap_or(0.0) as f32;
     window.set_performance(PerformanceData {
         fps,
         memory_mb: 0.0, // TODO P4: 接入真实内存测量
-        rate_avg: interval.avg_rate_hz.unwrap_or(0.0) as f32,
+        rate_avg,
         rate_min: interval.min_rate_hz.unwrap_or(0.0) as f32,
         rate_max: interval.max_rate_hz.unwrap_or(0.0) as f32,
         avg_interval_ms: interval.avg_interval_us.map(|v| v / 1000.0).unwrap_or(0.0) as f32,
         error_l: st.left_circularity.map(|v| v as f32).unwrap_or(-1.0),
         error_r: st.right_circularity.map(|v| v as f32).unwrap_or(-1.0),
-        sample_hz: st.sample_hz.unwrap_or(0.0) as f32,
+        sample_hz: st.data_hz.unwrap_or(0.0) as f32,
         drop_rate: st.drop_rate.map(|v| v as f32).unwrap_or(-1.0),
         coverage_l: st.left_coverage,
         coverage_r: st.right_coverage,

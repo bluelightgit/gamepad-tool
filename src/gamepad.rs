@@ -21,7 +21,7 @@ use crate::types::{
     BackendEvent, DeviceDescriptor, DeviceId, GamepadHistoryPoint, InputSnapshot,
 };
 use anyhow::{Context, Result};
-use log::{error, info, warn};
+use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -114,6 +114,7 @@ impl GamepadManager {
                     // 分析器（采集线程独占）
                     let mut analyzers: HashMap<DeviceId, GamepadAnalyzer> = HashMap::new();
                     let mut last_publish = Instant::now();
+                    let mut last_rate_update = Instant::now();
 
                     loop {
                         if !running.load(Ordering::Relaxed) {
@@ -126,6 +127,9 @@ impl GamepadManager {
                             // 后端失败不崩溃：记录并继续
                             error!("后端 poll_events 失败: {e}");
                         }
+                        // 事件发现时刻（比循环开始时刻更接近真实到达时间，
+                        // 避免把 poll 耗时计入事件间隔）
+                        let discovered = Instant::now();
 
                         // 消费"清空历史"请求
                         let pending: Vec<DeviceId> = {
@@ -172,10 +176,20 @@ impl GamepadManager {
                                 _ => {
                                     let dev = event_device(event);
                                     if let Some(analyzer) = analyzers.get_mut(&dev) {
-                                        analyzer.on_event(event, now);
+                                        analyzer.on_event(event, discovered);
                                     }
                                 }
                             }
+                        }
+
+                        // 定期刷新后端动态报告率（真实报告率：WGI timestamp 率 / XInput packet 率）
+                        if now.duration_since(last_rate_update) >= Duration::from_millis(500) {
+                            let rate = backend.take_report_rate();
+                            debug!("后端报告率更新: {rate:?}");
+                            for analyzer in analyzers.values_mut() {
+                                analyzer.set_report_rate(rate);
+                            }
+                            last_rate_update = now;
                         }
 
                         // 周期性发布共享快照（批量写）

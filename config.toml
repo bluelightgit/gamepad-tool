@@ -13,7 +13,7 @@ enable_analog_triggers = true
 deadzone_inner = 0.05000000074505806
 deadzone_outer = 1.0
 history_size = 2000
-backend = "gilrs"
+backend = "wgi"
 
 [performance]
 target_fps = 120

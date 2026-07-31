@@ -635,7 +635,7 @@ export component MainWindow inherits Window {
                             value-color: performance.error-r > 0.15 ? AppTheme.danger-color : AppTheme.success-color;
                         }
                         StatCard {
-                            label: "样本率";
+                            label: "数据率";
                             value: performance.sample-hz > 0 ? Math.round(performance.sample-hz) + " Hz" : "--";
                             value-color: AppTheme.text-secondary;
                         }

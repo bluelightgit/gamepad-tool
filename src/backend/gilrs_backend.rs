@@ -21,6 +21,8 @@ pub struct GilrsBackend {
     /// gilrs 内部 id → 我们的稳定 DeviceId
     id_map: HashMap<gilrs::GamepadId, DeviceId>,
     next_id: DeviceId,
+    /// 轴式 D-pad 状态（[左, 右, 上, 下]，用于把 DPadX/DPadY 轴转成按钮事件）
+    dpad_state: HashMap<DeviceId, [bool; 4]>,
 }
 
 impl GilrsBackend {
@@ -36,6 +38,7 @@ impl GilrsBackend {
             gilrs,
             id_map: HashMap::new(),
             next_id: 0,
+            dpad_state: HashMap::new(),
         };
 
         // 初始扫描：为已连接的设备生成 Connected 事件
@@ -90,6 +93,60 @@ impl GilrsBackend {
             },
         }))
     }
+
+    /// 轴式 D-pad → 按钮事件（gilrs 约定：DPadX +1=右/-1=左，DPadY +1=上/-1=下）
+    fn emit_dpad(&mut self, device: DeviceId, axis: GAxis, value: f32, out: &mut Vec<BackendEvent>) {
+        // 索引：0=左 1=右 2=上 3=下
+        let pressed: Option<usize> = match axis {
+            GAxis::DPadX => {
+                if value >= 0.5 {
+                    Some(1)
+                } else if value <= -0.5 {
+                    Some(0)
+                } else {
+                    None
+                }
+            }
+            _ => {
+                if value >= 0.5 {
+                    Some(2)
+                } else if value <= -0.5 {
+                    Some(3)
+                } else {
+                    None
+                }
+            }
+        };
+
+        let state = self.dpad_state.entry(device).or_insert([false; 4]);
+
+        // 释放已不在按下的方向
+        for (i, &was) in state.iter().enumerate() {
+            if was && Some(i) != pressed {
+                out.push(BackendEvent::ButtonChanged {
+                    device,
+                    button: dpad_button(i),
+                    pressed: false,
+                    value: 0.0,
+                });
+            }
+        }
+        // 按下新方向
+        if let Some(i) = pressed {
+            if !state[i] {
+                out.push(BackendEvent::ButtonChanged {
+                    device,
+                    button: dpad_button(i),
+                    pressed: true,
+                    value: 1.0,
+                });
+            }
+        }
+        *state = [false; 4];
+        if let Some(i) = pressed {
+            state[i] = true;
+        }
+    }
 }
 
 impl InputBackend for GilrsBackend {
@@ -113,12 +170,21 @@ impl InputBackend for GilrsBackend {
                 }
                 EventType::AxisChanged(axis, value, _code) => {
                     let device_id = self.get_device_id(id);
-                    if let Some(a) = map_axis(axis) {
-                        out.push(BackendEvent::AxisChanged {
-                            device: device_id,
-                            axis: a,
-                            value,
-                        });
+                    match axis {
+                        // 轴式 D-pad（with_default_filters(false) 关闭了 axis_dpad_to_button
+                        // 过滤器，需要自己把 DPadX/DPadY 转成按钮事件）
+                        GAxis::DPadX | GAxis::DPadY => {
+                            self.emit_dpad(device_id, axis, value, out);
+                        }
+                        _ => {
+                            if let Some(a) = map_axis(axis) {
+                                out.push(BackendEvent::AxisChanged {
+                                    device: device_id,
+                                    axis: a,
+                                    value,
+                                });
+                            }
+                        }
                     }
                 }
                 EventType::ButtonPressed(button, _state) => {
@@ -174,14 +240,21 @@ fn map_axis(axis: GAxis) -> Option<Axis> {
 }
 
 /// gilrs 按钮 → 统一按钮
+///
+/// 注意 gilrs 的命名体系与直觉不同（对照 SDL 映射 / 官方 controller.svg）：
+/// - `LeftTrigger` = SDL "leftshoulder" = **LB 肩键**
+/// - `LeftTrigger2` = SDL "lefttrigger" = **LT 扳机**
+/// 若按字面把 LeftTrigger 映射成 LeftTrigger，LB/RB 与 LT/RT 会整体错位（实测 bug）。
 fn map_button(button: GButton) -> Option<ButtonIdx> {
     match button {
         GButton::South => Some(ButtonIdx::A),
         GButton::East => Some(ButtonIdx::B),
         GButton::West => Some(ButtonIdx::X),
         GButton::North => Some(ButtonIdx::Y),
-        GButton::LeftTrigger => Some(ButtonIdx::LeftTrigger),
-        GButton::RightTrigger => Some(ButtonIdx::RightTrigger),
+        GButton::LeftTrigger => Some(ButtonIdx::LeftShoulder),
+        GButton::RightTrigger => Some(ButtonIdx::RightShoulder),
+        GButton::LeftTrigger2 => Some(ButtonIdx::LeftTrigger),
+        GButton::RightTrigger2 => Some(ButtonIdx::RightTrigger),
         GButton::Select => Some(ButtonIdx::Back),
         GButton::Start => Some(ButtonIdx::Start),
         GButton::LeftThumb => Some(ButtonIdx::LeftThumb),
@@ -192,5 +265,15 @@ fn map_button(button: GButton) -> Option<ButtonIdx> {
         GButton::DPadRight => Some(ButtonIdx::DPadRight),
         // C/Z/Mode/未知按钮忽略（非标准布局）
         _ => None,
+    }
+}
+
+/// D-pad 索引 → 按钮（0=左 1=右 2=上 3=下）
+fn dpad_button(index: usize) -> ButtonIdx {
+    match index {
+        0 => ButtonIdx::DPadLeft,
+        1 => ButtonIdx::DPadRight,
+        2 => ButtonIdx::DPadUp,
+        _ => ButtonIdx::DPadDown,
     }
 }

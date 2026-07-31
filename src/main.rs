@@ -39,8 +39,8 @@ struct Args {
     #[arg(short = 'd', long)]
     debug: bool,
 
-    /// 输入后端：gilrs（默认，WGI）/ xinput
-    #[arg(short = 'b', long, default_value = "gilrs")]
+    /// 输入后端：wgi（默认，Windows.Gaming.Input 直连）/ gilrs（SDL 映射，支持非 Xbox）/ xinput
+    #[arg(short = 'b', long, default_value = "wgi")]
     backend: String,
 
     /// 配置文件路径
@@ -69,17 +69,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         tool.config().performance.target_fps
     );
 
-    // 确定后端类型：命令行 > 配置文件 > 默认 gilrs
+    // 确定后端类型：命令行 > 配置文件 > 默认 wgi
     let kind = BackendKind::parse(&args.backend)
         .or_else(|| BackendKind::parse(&tool.config().gamepad.backend))
-        .unwrap_or(BackendKind::Gilrs);
+        .unwrap_or(BackendKind::Wgi);
     info!(
         "输入后端: {} ({})",
         kind.as_str(),
-        if kind == BackendKind::Gilrs {
-            "WGI"
-        } else {
-            "XInput"
+        match kind {
+            BackendKind::Wgi => "WGI 直连",
+            BackendKind::Gilrs => "gilrs (WGI + SDL)",
+            BackendKind::XInput => "XInput",
         }
     );
 
