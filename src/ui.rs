@@ -164,11 +164,24 @@ impl UiState {
         } else {
             "Vibration not supported by device/backend"
         };
-        window.set_vibration_cap_text(SharedString::from(if vib.supported {
-            vib.description
+        let cap_text = if vib.supported {
+            if self.config.ui.language != "en" {
+                vib.description.to_string()
+            } else {
+                // 后端能力描述目前为中文静态字符串，英文模式映射
+                match vib.description {
+                    "XInput：2 马达（无扳机震动）" => "XInput: 2 motors (no trigger)".to_string(),
+                    "WGI：4 马达（左右 + 扳机）" => "WGI: 4 motors (left/right + triggers)".to_string(),
+                    "gilrs：2 马达（强/弱，无扳机震动）" => {
+                        "gilrs: 2 motors (strong/weak, no trigger)".to_string()
+                    }
+                    d => d.to_string(),
+                }
+            }
         } else {
-            unsupported_text
-        }));
+            unsupported_text.to_string()
+        };
+        window.set_vibration_cap_text(SharedString::from(cap_text));
         // 无设备或能力不足时自动归零（防残留震动）
         if !vib.supported && (self.vib_left > 0.0 || self.vib_right > 0.0 || self.vib_trigger > 0.0) {
             self.vib_left = 0.0;

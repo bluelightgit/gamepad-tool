@@ -1,6 +1,6 @@
 [window]
 width = 1000
-height = 950
+height = 840
 min_width = 600
 min_height = 500
 resizable = true
@@ -23,7 +23,7 @@ memory_limit_mb = 100
 
 [ui]
 theme = "dark"
-language = "en"
+language = "zh"
 show_fps_counter = true
 show_memory_usage = false
 enable_animations = true

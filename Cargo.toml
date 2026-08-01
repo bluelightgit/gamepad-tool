@@ -7,10 +7,10 @@ description = "A high-performance native gamepad testing tool built with Slint a
 license = "MIT"
 
 [build-dependencies]
-slint-build = "1.14.1"
+slint-build = "1.17"
 
 [dependencies]
-slint = "1.14.1"
+slint = "1.17"
 gilrs = "0.11.2"
 windows = { version = "0.61.2", features = [
     "Win32_Foundation",

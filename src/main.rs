@@ -39,7 +39,7 @@ struct Args {
     width: u32,
 
     /// 启动时窗口高度
-    #[arg(short = 't', long, default_value_t = 950)]
+    #[arg(short = 't', long, default_value_t = 840)]
     height: u32,
 
     /// 启用详细日志
@@ -98,15 +98,24 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // 创建后端 + 管理器 + 采集线程
     let mut startup_error: Option<String> = None;
+    let zh = tool.config().ui.language != "en";
     let mut manager = match create_backend(kind, args.debug) {
         Ok(backend) => GamepadManager::new(backend, args.debug).unwrap_or_else(|e| {
-            let msg = format!("游戏手柄管理器创建失败: {e}");
+            let msg = if zh {
+                format!("游戏手柄管理器创建失败: {e}")
+            } else {
+                format!("Gamepad manager creation failed: {e}")
+            };
             warn!("{msg}");
             startup_error = Some(msg);
             GamepadManager::new(Box::new(UnavailableBackend), args.debug).expect("兜底管理器")
         }),
         Err(e) => {
-            let msg = format!("后端创建失败（{}）: {e}", kind.as_str());
+            let msg = if zh {
+                format!("后端创建失败（{}）: {e}", kind.as_str())
+            } else {
+                format!("Backend creation failed ({}): {e}", kind.as_str())
+            };
             warn!("{msg}");
             startup_error = Some(msg);
             GamepadManager::new(Box::new(UnavailableBackend), args.debug).expect("兜底管理器")
@@ -114,7 +123,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     if let Err(e) = manager.start() {
-        let msg = format!("采集线程启动失败: {e}");
+        let msg = if zh {
+            format!("采集线程启动失败: {e}")
+        } else {
+            format!("Collector thread start failed: {e}")
+        };
         warn!("{msg}");
         startup_error = Some(msg);
     } else {

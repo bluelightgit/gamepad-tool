@@ -192,11 +192,11 @@ component JoystickVisualizer inherits Rectangle {
     // 绝对定位结构（无中间布局层）：圆直接基于 root 尺寸计算，
     // 圆 = min(root 宽, root 高 - 读数行)，天然不溢出、随窗口缩放
     Rectangle {
-        x: (parent.width - 320px) / 2;
-        y: (parent.height - 24px - 320px) / 2;
-        width: 320px;
-        height: 320px;
-        border-radius: 160px;
+        x: (parent.width - Math.min(parent.width, parent.height - 24px)) / 2;
+        y: (parent.height - 24px - Math.min(parent.width, parent.height - 24px)) / 2;
+        width: Math.min(parent.width, parent.height - 24px);
+        height: Math.min(parent.width, parent.height - 24px);
+        border-radius: Math.min(parent.width, parent.height - 24px) / 2;
         background: Theme.surface2;
         border-width: 2px;
         border-color: Theme.border;
@@ -343,10 +343,10 @@ component StatCard inherits Rectangle {
 export component MainWindow inherits Window {
     title: I18n.app-title;
     preferred-width: 1000px;
-    preferred-height: 950px;
+    preferred-height: 840px;
     // 窗口最小尺寸：防止 slint 把窗口 shrink 到内容宽度（内容比窗口窄时窗口会被锁在内容宽）
-    min-width: 1000px;
-    min-height: 950px;
+    min-width: 880px;
+    min-height: 760px;
     background: Theme.background;
 
     // ---- 数据属性 ----
