@@ -22,7 +22,11 @@ use crate::types::{
 };
 use anyhow::Result;
 use log::{info, warn};
-use std::time::Instant;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows::Foundation::EventHandler;
 use windows::Gaming::Input::{
     Gamepad as WgiGamepad, GamepadButtons, GamepadReading, GamepadVibration, RawGameController,
 };
@@ -36,6 +40,10 @@ const AXIS_CHANGE_THRESHOLD: f32 = 0.005;
 const TRIGGER_CHANGE_THRESHOLD: f32 = 0.005;
 /// 报告率统计窗口（秒），窗口结束后自重置
 const RATE_WINDOW_SECS: f64 = 1.0;
+/// 事件订阅不可用时的热插拔兜底扫描间隔。
+const HOTPLUG_FALLBACK_INTERVAL: Duration = Duration::from_millis(500);
+/// 即使事件订阅成功也保留极低频自愈扫描，处理驱动漏事件。
+const HOTPLUG_RECOVERY_INTERVAL: Duration = Duration::from_secs(10);
 
 /// 单个标准设备
 struct WgiDevice {
@@ -59,16 +67,44 @@ pub struct WgiBackend {
     /// 报告率窗口内累计的报告次数（所有设备合并）
     rate_events: u64,
     rate_window_start: Instant,
+    last_hotplug_scan: Instant,
+    hotplug_dirty: Arc<AtomicBool>,
+    added_token: Option<i64>,
+    removed_token: Option<i64>,
 }
 
 impl WgiBackend {
     pub fn new() -> Result<Self> {
         info!("正在创建 WGI 直连后端...");
+        let now = Instant::now();
+        let hotplug_dirty = Arc::new(AtomicBool::new(true));
+        let added_flag = hotplug_dirty.clone();
+        let added_token = RawGameController::RawGameControllerAdded(&EventHandler::new(
+            move |_, _| {
+                added_flag.store(true, Ordering::Release);
+                Ok(())
+            },
+        ))
+        .map_err(|error| warn!("WGI 热插拔接入事件注册失败，将使用轮询兜底: {error}"))
+        .ok();
+        let removed_flag = hotplug_dirty.clone();
+        let removed_token = RawGameController::RawGameControllerRemoved(&EventHandler::new(
+            move |_, _| {
+                removed_flag.store(true, Ordering::Release);
+                Ok(())
+            },
+        ))
+        .map_err(|error| warn!("WGI 热插拔移除事件注册失败，将使用轮询兜底: {error}"))
+        .ok();
         Ok(Self {
             devices: Vec::new(),
             next_id: 0,
             rate_events: 0,
-            rate_window_start: Instant::now(),
+            rate_window_start: now,
+            last_hotplug_scan: now - HOTPLUG_FALLBACK_INTERVAL,
+            hotplug_dirty,
+            added_token,
+            removed_token,
         })
     }
 
@@ -125,19 +161,21 @@ impl WgiBackend {
         let prev_timestamp = reading.as_ref().map(|r| r.Timestamp).unwrap_or(0);
         let prev_buttons = reading
             .as_ref()
-            .map(|r| Self::buttons_from_reading(r))
+            .map(Self::buttons_from_reading)
             .unwrap_or([false; 16]);
         let prev_axes = reading
             .as_ref()
-            .map(|r| Self::axes_from_reading(r))
+            .map(Self::axes_from_reading)
             .unwrap_or([0.0; 4]);
         let prev_triggers = reading
             .as_ref()
-            .map(|r| Self::triggers_from_reading(r))
+            .map(Self::triggers_from_reading)
             .unwrap_or([0.0; 2]);
 
-        info!("WGI 设备接入: {} vid={:04x} pid={:04x} id={} wireless={} battery={:?}",
-            name, vendor, product, device_id, battery.wireless, battery.level);
+        info!(
+            "WGI 设备接入: {} vid={:04x} pid={:04x} id={} wireless={} battery={:?}",
+            name, vendor, product, device_id, battery.wireless, battery.level
+        );
 
         self.devices.push(WgiDevice {
             non_roamable_id: non_roamable_id.to_string(),
@@ -172,8 +210,9 @@ impl WgiBackend {
             return None;
         }
         let mut info = XINPUT_BATTERY_INFORMATION::default();
-        let hr =
-            unsafe { XInputGetBatteryInformation(user_index as u32, BATTERY_DEVTYPE(0), &mut info) };
+        let hr = unsafe {
+            XInputGetBatteryInformation(user_index as u32, BATTERY_DEVTYPE(0), &mut info)
+        };
         if hr != 0 {
             return None; // 槽位无设备
         }
@@ -298,15 +337,15 @@ impl WgiBackend {
     fn emit_diff(dev: &mut WgiDevice, r: &GamepadReading, out: &mut Vec<BackendEvent>) {
         // 数字按钮（含肩键：WGI 位域直接正确，无 gilrs 的命名混乱）
         let buttons = Self::buttons_from_reading(r);
-        for i in 0..16 {
-            if buttons[i] != dev.prev_buttons[i] {
+        for (i, pressed) in buttons.into_iter().enumerate() {
+            if pressed != dev.prev_buttons[i] {
                 out.push(BackendEvent::ButtonChanged {
                     device: dev.device_id,
                     button: ButtonIdx::from_index(i),
-                    pressed: buttons[i],
-                    value: if buttons[i] { 1.0 } else { 0.0 },
+                    pressed,
+                    value: if pressed { 1.0 } else { 0.0 },
                 });
-                dev.prev_buttons[i] = buttons[i];
+                dev.prev_buttons[i] = pressed;
             }
         }
 
@@ -347,35 +386,48 @@ impl InputBackend for WgiBackend {
     }
 
     fn poll_events(&mut self, out: &mut Vec<BackendEvent>) -> Result<()> {
-        // 1. 枚举当前设备（每 poll 枚举：1ms 灵敏度热插拔）
-        let current = self.enumerate();
-        let mut found_ids: Vec<String> = Vec::with_capacity(current.len());
-
-        for (user_index, (controller, gamepad, non_roamable_id)) in current.iter().enumerate() {
-            found_ids.push(non_roamable_id.clone());
-            let exists = self
-                .devices
+        // 1. 系统事件触发枚举；订阅失败时低频轮询，另保留 10s 自愈扫描。
+        let now = Instant::now();
+        let event_driven = self.added_token.is_some() && self.removed_token.is_some();
+        let fallback_interval = if event_driven {
+            HOTPLUG_RECOVERY_INTERVAL
+        } else {
+            HOTPLUG_FALLBACK_INTERVAL
+        };
+        let hotplug_changed = self.hotplug_dirty.swap(false, Ordering::AcqRel);
+        if hotplug_changed || now.duration_since(self.last_hotplug_scan) >= fallback_interval {
+            let current = self.enumerate();
+            let found_ids: HashSet<&str> = current
                 .iter()
-                .any(|d| d.non_roamable_id == *non_roamable_id);
-            if !exists {
-                if let Some(ev) =
-                    self.register_device(controller, gamepad, non_roamable_id, user_index)
-                {
-                    out.push(ev);
+                .map(|(_, _, non_roamable_id)| non_roamable_id.as_str())
+                .collect();
+
+            for (user_index, (controller, gamepad, non_roamable_id)) in current.iter().enumerate() {
+                let exists = self
+                    .devices
+                    .iter()
+                    .any(|d| d.non_roamable_id == *non_roamable_id);
+                if !exists {
+                    if let Some(ev) =
+                        self.register_device(controller, gamepad, non_roamable_id, user_index)
+                    {
+                        out.push(ev);
+                    }
                 }
             }
-        }
 
-        // 2. 拔出检测
-        self.devices.retain(|dev| {
-            if found_ids.contains(&dev.non_roamable_id) {
-                true
-            } else {
-                warn!("设备拔出: id={}", dev.device_id);
-                out.push(BackendEvent::Disconnected(dev.device_id));
-                false
-            }
-        });
+            // 2. 拔出检测
+            self.devices.retain(|dev| {
+                if found_ids.contains(dev.non_roamable_id.as_str()) {
+                    true
+                } else {
+                    warn!("设备拔出: id={}", dev.device_id);
+                    out.push(BackendEvent::Disconnected(dev.device_id));
+                    false
+                }
+            });
+            self.last_hotplug_scan = now;
+        }
 
         // 3. 读取状态 + diff
         for dev in &mut self.devices {
@@ -390,6 +442,14 @@ impl InputBackend for WgiBackend {
         }
 
         Ok(())
+    }
+
+    fn poll_interval(&self) -> Duration {
+        if self.devices.is_empty() {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(1)
+        }
     }
 
     fn report_rate_hz(&self) -> Option<f64> {
@@ -440,5 +500,16 @@ impl InputBackend for WgiBackend {
             })?;
         }
         Ok(())
+    }
+}
+
+impl Drop for WgiBackend {
+    fn drop(&mut self) {
+        if let Some(token) = self.added_token.take() {
+            let _ = RawGameController::RemoveRawGameControllerAdded(token);
+        }
+        if let Some(token) = self.removed_token.take() {
+            let _ = RawGameController::RemoveRawGameControllerRemoved(token);
+        }
     }
 }

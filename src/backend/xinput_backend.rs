@@ -14,7 +14,7 @@ use crate::types::{
 };
 use anyhow::Result;
 use log::{info, warn};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(feature = "debug_virtual_pad")]
 use rand::Rng;
@@ -24,8 +24,8 @@ use windows::Win32::{
     UI::Input::XboxController::{
         XInputGetBatteryInformation, XInputGetCapabilities, XInputGetState, XInputSetState,
         BATTERY_DEVTYPE, BATTERY_LEVEL_EMPTY, BATTERY_LEVEL_FULL, BATTERY_LEVEL_LOW,
-        BATTERY_LEVEL_MEDIUM, XINPUT_CAPABILITIES, XINPUT_FLAG_GAMEPAD,
-        XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_BUTTON_FLAGS,
+        BATTERY_LEVEL_MEDIUM, XINPUT_CAPABILITIES, XINPUT_FLAG_GAMEPAD, XINPUT_GAMEPAD_A,
+        XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_BUTTON_FLAGS,
         XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
         XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_LEFT_THUMB,
         XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_START,
@@ -39,6 +39,8 @@ const AXIS_CHANGE_THRESHOLD: f32 = 0.005;
 const TRIGGER_CHANGE_THRESHOLD: f32 = 0.005;
 /// 包速率统计窗口（秒），窗口结束后自重置
 const RATE_WINDOW_SECS: f64 = 1.0;
+/// 未连接槽位降低探测频率；已连接槽位仍按采集线程频率读取。
+const DISCONNECTED_PROBE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// 槽位状态（上一次轮询结果）
 #[derive(Debug, Clone, Default)]
@@ -56,6 +58,7 @@ pub struct XInputBackend {
     /// 包速率估算：窗口内累计包增量
     rate_delta: u64,
     rate_window_start: Instant,
+    next_disconnected_probe: [Instant; 4],
     #[cfg(feature = "debug_virtual_pad")]
     debug_virtual: bool,
     #[cfg(feature = "debug_virtual_pad")]
@@ -69,10 +72,12 @@ impl XInputBackend {
         #[cfg(not(feature = "debug_virtual_pad"))]
         let _ = debug_virtual;
         info!("正在创建 XInput 后端...");
+        let now = Instant::now();
         Ok(Self {
             slots: vec![SlotState::default(); 4],
             rate_delta: 0,
-            rate_window_start: Instant::now(),
+            rate_window_start: now,
+            next_disconnected_probe: [now; 4],
             #[cfg(feature = "debug_virtual_pad")]
             debug_virtual,
             #[cfg(feature = "debug_virtual_pad")]
@@ -159,7 +164,11 @@ impl XInputBackend {
                 info!("检测到 XInput 控制器 {slot}");
                 let mut battery_info = Default::default();
                 unsafe {
-                    XInputGetBatteryInformation(slot as u32, BATTERY_DEVTYPE(0u8), &mut battery_info);
+                    XInputGetBatteryInformation(
+                        slot as u32,
+                        BATTERY_DEVTYPE(0u8),
+                        &mut battery_info,
+                    );
                 }
                 // XInput 电池类型：DISCONNECTED/WIRED=有线，ALKALINE/NIMH=无线
                 let wireless = matches!(battery_info.BatteryType.0, 0x02 | 0x03);
@@ -305,8 +314,14 @@ impl InputBackend for XInputBackend {
     }
 
     fn poll_events(&mut self, out: &mut Vec<BackendEvent>) -> Result<()> {
+        let now = Instant::now();
         for slot in 0..4 {
-            self.slot_events(slot, out);
+            if self.slots[slot].connected || now >= self.next_disconnected_probe[slot] {
+                self.slot_events(slot, out);
+                if !self.slots[slot].connected {
+                    self.next_disconnected_probe[slot] = now + DISCONNECTED_PROBE_INTERVAL;
+                }
+            }
         }
 
         #[cfg(feature = "debug_virtual_pad")]
@@ -315,6 +330,17 @@ impl InputBackend for XInputBackend {
         }
 
         Ok(())
+    }
+
+    fn poll_interval(&self) -> Duration {
+        if self.slots.iter().any(|slot| slot.connected) {
+            return Duration::from_millis(1);
+        }
+        #[cfg(feature = "debug_virtual_pad")]
+        if self.debug_virtual {
+            return Duration::from_millis(1);
+        }
+        Duration::from_millis(10)
     }
 
     fn report_rate_hz(&self) -> Option<f64> {

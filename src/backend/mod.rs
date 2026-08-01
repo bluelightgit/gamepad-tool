@@ -15,6 +15,7 @@ pub mod xinput_backend;
 
 use crate::types::{BackendEvent, DeviceId, VibrationCapability};
 use anyhow::Result;
+use std::time::Duration;
 
 /// 后端类型（运行时切换）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,11 @@ pub trait InputBackend: Send {
 
     /// 拉取本周期的事件（追加到 out）
     fn poll_events(&mut self, out: &mut Vec<BackendEvent>) -> Result<()>;
+
+    /// 建议采集线程的下一次轮询间隔。后端可在无设备时降低唤醒频率。
+    fn poll_interval(&self) -> Duration {
+        Duration::from_millis(1)
+    }
 
     /// 后端上报率 Hz（轮询型后端如 XInput 可提供；事件驱动后端返回 None，
     /// 此时 drop_rate 等依赖"期望采样数"的指标不可计算）

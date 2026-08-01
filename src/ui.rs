@@ -3,8 +3,8 @@
 //! 线程模型：UI 线程只读采集线程发布的共享快照（Arc<RwLock<GamepadManager>>），
 //! 16ms 定时器刷新；热插拔通过设备集合 diff 检测；统计/轨迹均在采集线程计算。
 
-use crate::gamepad::{DeviceEntry, GamepadManager};
 use crate::core::AppConfig;
+use crate::gamepad::{DeviceEntry, GamepadManager};
 use crate::types::GamepadHistoryPoint;
 use anyhow::Result;
 use log::{info, warn};
@@ -16,6 +16,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 slint::include_modules!();
+
+const MAX_TRAIL_DOTS: usize = 150;
+const UI_STATS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// UI 状态（被 Timer 闭包捕获，RefCell 提供可变性）
 struct UiState {
@@ -33,6 +36,13 @@ struct UiState {
     vib_left: f32,
     vib_right: f32,
     vib_trigger: f32,
+    left_trail_model: Rc<slint::VecModel<HistoryPoint>>,
+    right_trail_model: Rc<slint::VecModel<HistoryPoint>>,
+    active_device_id: Option<u32>,
+    last_packet_count: Option<u64>,
+    last_history_revision: Option<u64>,
+    last_stats_refresh: Instant,
+    vibration_language: String,
 }
 
 impl UiState {
@@ -52,6 +62,13 @@ impl UiState {
             vib_left: 0.0,
             vib_right: 0.0,
             vib_trigger: 0.0,
+            left_trail_model: new_trail_model(),
+            right_trail_model: new_trail_model(),
+            active_device_id: None,
+            last_packet_count: None,
+            last_history_revision: None,
+            last_stats_refresh: Instant::now() - UI_STATS_INTERVAL,
+            vibration_language: String::new(),
         }
     }
 
@@ -85,75 +102,59 @@ impl UiState {
             manager.ensure_active_valid();
 
             let ids: HashSet<u32> = manager.device_ids().into_iter().collect();
-            let has_gamepad = manager.has_devices();
+            let has_gamepad = !ids.is_empty();
+            let list_changed = ids != self.known_devices;
+            let list_entries = if list_changed {
+                manager.entries()
+            } else {
+                Vec::new()
+            };
             let active_entry = manager.active_entry();
 
             // 设备列表 diff（在锁外更新模型，避免借用冲突）
             drop(manager);
-            self.sync_gamepad_list(window, &ids);
+            if list_changed {
+                self.sync_gamepad_list(window, &ids, &list_entries);
+                self.last_packet_count = None;
+                self.last_history_revision = None;
+            }
             window.set_has_gamepad(has_gamepad);
 
             if let Some(entry) = active_entry {
-                Self::update_active_device(window, &entry, self.fps);
-                self.sync_vibration(window, &entry);
-            } else {
-                // 无活跃设备：摇杆归零、轨迹清空
+                self.update_active_device(window, &entry);
+            } else if self.active_device_id.take().is_some() {
+                // 仅在设备从有到无时清空，避免空闲状态持续重建/重绘。
                 window.set_left_stick(JoystickPosition { x: 0.0, y: 0.0 });
                 window.set_right_stick(JoystickPosition { x: 0.0, y: 0.0 });
-                window.set_left_trail(Rc::new(slint::VecModel::<HistoryPoint>::default()).into());
-                window.set_right_trail(Rc::new(slint::VecModel::<HistoryPoint>::default()).into());
+                clear_trail_model(&self.left_trail_model);
+                clear_trail_model(&self.right_trail_model);
+                self.last_packet_count = None;
+                self.last_history_revision = None;
             }
         }
     }
 
     /// 热插拔检测：设备集合变化时重建手柄列表模型
-    fn sync_gamepad_list(&mut self, window: &MainWindow, ids: &HashSet<u32>) {
-        if ids != &self.known_devices {
-            self.known_devices = ids.clone();
-            let model = slint::VecModel::<GamepadInfo>::default();
-            for id in ids.iter() {
-                let entry = self
-                    .manager
-                    .as_ref()
-                    .and_then(|m| m.read().ok())
-                    .and_then(|g| g.entry(*id));
-                if let Some(e) = entry {
-                    model.push(GamepadInfo {
-                        id: e.descriptor.id as i32,
-                        name: e.descriptor.name.clone().into(),
-                        is_connected: true,
-                        battery_level: e.battery_percent(),
-                        wireless: e.descriptor.power.wireless,
-                        charging: e.descriptor.power.is_charging,
-                    });
-                }
-            }
-            window.set_gamepads(Rc::new(model).into());
-            info!("手柄列表更新: {} 台设备", ids.len());
-        } else {
-            // 设备集合没变，但电池/名称可能变化 → 轻量刷新
-            let entries = self
-                .manager
-                .as_ref()
-                .map(|m| m.read().ok())
-                .flatten()
-                .map(|g| g.entries())
-                .unwrap_or_default();
-            let model = window.get_gamepads();
-            for (i, e) in entries.iter().enumerate() {
-                if i < model.row_count() {
-                    let updated = GamepadInfo {
-                        id: e.descriptor.id as i32,
-                        name: e.descriptor.name.clone().into(),
-                        is_connected: true,
-                        battery_level: e.battery_percent(),
-                        wireless: e.descriptor.power.wireless,
-                        charging: e.descriptor.power.is_charging,
-                    };
-                    model.set_row_data(i, updated);
-                }
-            }
+    fn sync_gamepad_list(
+        &mut self,
+        window: &MainWindow,
+        ids: &HashSet<u32>,
+        entries: &[DeviceEntry],
+    ) {
+        self.known_devices = ids.clone();
+        let model = slint::VecModel::<GamepadInfo>::default();
+        for e in entries {
+            model.push(GamepadInfo {
+                id: e.descriptor.id as i32,
+                name: e.descriptor.name.clone().into(),
+                is_connected: true,
+                battery_level: e.battery_percent(),
+                wireless: e.descriptor.power.wireless,
+                charging: e.descriptor.power.is_charging,
+            });
         }
+        window.set_gamepads(Rc::new(model).into());
+        info!("手柄列表更新: {} 台设备", ids.len());
     }
 
     /// 同步震动能力到 UI（活跃设备；无设备/不支持时禁用滑杆）
@@ -170,8 +171,12 @@ impl UiState {
             } else {
                 // 后端能力描述目前为中文静态字符串，英文模式映射
                 match vib.description {
-                    "XInput：2 马达（无扳机震动）" => "XInput: 2 motors (no trigger)".to_string(),
-                    "WGI：4 马达（左右 + 扳机）" => "WGI: 4 motors (left/right + triggers)".to_string(),
+                    "XInput：2 马达（无扳机震动）" => {
+                        "XInput: 2 motors (no trigger)".to_string()
+                    }
+                    "WGI：4 马达（左右 + 扳机）" => {
+                        "WGI: 4 motors (left/right + triggers)".to_string()
+                    }
                     "gilrs：2 马达（强/弱，无扳机震动）" => {
                         "gilrs: 2 motors (strong/weak, no trigger)".to_string()
                     }
@@ -183,7 +188,8 @@ impl UiState {
         };
         window.set_vibration_cap_text(SharedString::from(cap_text));
         // 无设备或能力不足时自动归零（防残留震动）
-        if !vib.supported && (self.vib_left > 0.0 || self.vib_right > 0.0 || self.vib_trigger > 0.0) {
+        if !vib.supported && (self.vib_left > 0.0 || self.vib_right > 0.0 || self.vib_trigger > 0.0)
+        {
             self.vib_left = 0.0;
             self.vib_right = 0.0;
             self.vib_trigger = 0.0;
@@ -205,100 +211,90 @@ impl UiState {
     ///
     /// 记录日志关闭时轨迹/统计由 analyzer 冻结（不再变化但保留显示）；
     /// 实时状态（摇杆/按钮）始终更新。
-    fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32) {
-    let s = &entry.snapshot;
+    fn update_active_device(&mut self, window: &MainWindow, entry: &DeviceEntry) {
+        let device_id = entry.descriptor.id;
+        let device_changed = self.active_device_id != Some(device_id);
+        if device_changed {
+            self.active_device_id = Some(device_id);
+            self.last_packet_count = None;
+            self.last_history_revision = None;
+        }
 
-    // 摇杆
-    window.set_left_stick(JoystickPosition {
-        x: s.axes[0],
-        y: s.axes[1],
-    });
-    window.set_right_stick(JoystickPosition {
-        x: s.axes[2],
-        y: s.axes[3],
-    });
+        let language_changed = self.vibration_language != self.config.ui.language;
+        if device_changed || language_changed {
+            self.sync_vibration(window, entry);
+            self.vibration_language.clone_from(&self.config.ui.language);
+        }
 
-    // 按钮（16 个，索引与 types::ButtonIdx 对齐；LT/RT(14/15) 取分级模拟量）
-    let buttons = window.get_buttons();
-    for i in 0..16.min(s.buttons.len()) {
-        let (pressed, value) = match i {
-            14 => (s.triggers[0] > 0.0, s.triggers[0]),
-            15 => (s.triggers[1] > 0.0, s.triggers[1]),
-            _ => (s.buttons[i].is_pressed, s.buttons[i].value),
-        };
-        let updated = ButtonStateData {
-            is_pressed: pressed,
-            value,
-            label: buttons.row_data(i).map(|d| d.label.clone()).unwrap_or_default(),
-        };
-        buttons.set_row_data(i, updated);
-    }
+        let s = &entry.snapshot;
+        if self.last_packet_count != Some(s.packet_count) {
+            // 实时摇杆与按钮只在输入快照变化时写入 Slint property。
+            window.set_left_stick(JoystickPosition {
+                x: s.axes[0],
+                y: s.axes[1],
+            });
+            window.set_right_stick(JoystickPosition {
+                x: s.axes[2],
+                y: s.axes[3],
+            });
 
-    // 轨迹：先按"越老越稀疏"采样（最多 MAX_TRAIL_DOTS 个点），
-    // 再 push 进模型。采样索引按 sqrt 分布：老点（小索引）采样间隔大、
-    // 新点密，长轨迹仍能环绕一周看出真实画圆形状。
-    const MAX_TRAIL_DOTS: usize = 150;
-    // 左右摇杆独立轨迹（Bug 修复：共享队列时对方事件产生重复点，dedup 后每边有效点减少）
-    let sampled_l = sparse_sample(&entry.left_history, MAX_TRAIL_DOTS);
-    let sampled_r = sparse_sample(&entry.right_history, MAX_TRAIL_DOTS);
-    // 固定长度模型：有效点 + 无效占位，for 循环元素数量恒定，
-    // 避免模型长度变化触发 slint 布局变化（会把最大化窗口还原成小窗，issue #2904）
-    let mut left = slint::VecModel::<HistoryPoint>::default();
-    let mut right = slint::VecModel::<HistoryPoint>::default();
-    for p in &sampled_l {
-        left.push(HistoryPoint {
-            x: p.position.0,
-            y: p.position.1,
-            valid: true,
-        });
-    }
-    for p in &sampled_r {
-        right.push(HistoryPoint {
-            x: p.position.0,
-            y: p.position.1,
-            valid: true,
-        });
-    }
-    while left.row_count() < MAX_TRAIL_DOTS {
-        left.push(HistoryPoint {
-            x: 0.0,
-            y: 0.0,
-            valid: false,
-        });
-    }
-    while right.row_count() < MAX_TRAIL_DOTS {
-        right.push(HistoryPoint {
-            x: 0.0,
-            y: 0.0,
-            valid: false,
-        });
-    }
-    window.set_left_trail(Rc::new(left).into());
-    window.set_right_trail(Rc::new(right).into());
+            let buttons = window.get_buttons();
+            for i in 0..16.min(s.buttons.len()) {
+                let (pressed, value) = match i {
+                    14 => (s.triggers[0] > 0.0, s.triggers[0]),
+                    15 => (s.triggers[1] > 0.0, s.triggers[1]),
+                    _ => (s.buttons[i].is_pressed, s.buttons[i].value),
+                };
+                let Some(current) = buttons.row_data(i) else {
+                    continue;
+                };
+                if current.is_pressed != pressed || current.value.to_bits() != value.to_bits() {
+                    buttons.set_row_data(
+                        i,
+                        ButtonStateData {
+                            is_pressed: pressed,
+                            value,
+                            label: current.label,
+                        },
+                    );
+                }
+            }
+            self.last_packet_count = Some(s.packet_count);
+        }
 
-    // 性能统计
-    let st = &entry.stats;
-    let interval = &st.interval;
-    // 轮询率：优先显示后端真实报告率（WGI timestamp / XInput packet），
-    // 无报告数据（静止）时回退到事件率
-    let rate_avg = st.report_hz.or(interval.avg_rate_hz).unwrap_or(0.0) as f32;
-    window.set_performance(PerformanceData {
-        fps,
-        memory_mb: 0.0, // TODO P4: 接入真实内存测量
-        rate_avg,
-        rate_min: interval.min_rate_hz.unwrap_or(0.0) as f32,
-        rate_max: interval.max_rate_hz.unwrap_or(0.0) as f32,
-        avg_interval_ms: interval.avg_interval_us.map(|v| v / 1000.0).unwrap_or(0.0) as f32,
-        error_l: st.left_circularity.map(|v| v as f32).unwrap_or(-1.0),
-        error_r: st.right_circularity.map(|v| v as f32).unwrap_or(-1.0),
-        sample_hz: st.data_hz.unwrap_or(0.0) as f32,
-        drop_rate: st.drop_rate.map(|v| v as f32).unwrap_or(-1.0),
-        coverage_l: st.left_coverage,
-        coverage_r: st.right_coverage,
-        circle_samples_l: st.left_circle_samples as i32,
-        circle_samples_r: st.right_circle_samples as i32,
-    });
-}
+        if self.last_history_revision != Some(entry.history_revision) {
+            // 模型长度恒定，只更新行数据，避免重建模型导致布局和渲染树失效。
+            let sampled_l = sparse_sample(entry.left_history.as_ref(), MAX_TRAIL_DOTS);
+            let sampled_r = sparse_sample(entry.right_history.as_ref(), MAX_TRAIL_DOTS);
+            update_trail_model(&self.left_trail_model, &sampled_l);
+            update_trail_model(&self.right_trail_model, &sampled_r);
+            self.last_history_revision = Some(entry.history_revision);
+        }
+
+        let now = Instant::now();
+        if device_changed || now.duration_since(self.last_stats_refresh) >= UI_STATS_INTERVAL {
+            let st = &entry.stats;
+            let interval = &st.interval;
+            let rate_avg = st.report_hz.or(interval.avg_rate_hz).unwrap_or(0.0) as f32;
+            window.set_performance(PerformanceData {
+                fps: self.fps,
+                memory_mb: 0.0, // TODO P4: 接入真实内存测量
+                rate_avg,
+                rate_min: interval.min_rate_hz.unwrap_or(0.0) as f32,
+                rate_max: interval.max_rate_hz.unwrap_or(0.0) as f32,
+                avg_interval_ms: interval.avg_interval_us.map(|v| v / 1000.0).unwrap_or(0.0) as f32,
+                error_l: st.left_circularity.map(|v| v as f32).unwrap_or(-1.0),
+                error_r: st.right_circularity.map(|v| v as f32).unwrap_or(-1.0),
+                sample_hz: st.data_hz.unwrap_or(0.0) as f32,
+                drop_rate: st.drop_rate.map(|v| v as f32).unwrap_or(-1.0),
+                coverage_l: st.left_coverage,
+                coverage_r: st.right_coverage,
+                circle_samples_l: st.left_circle_samples as i32,
+                circle_samples_r: st.right_circle_samples as i32,
+            });
+            self.last_stats_refresh = now;
+        }
+    }
 }
 
 /// 主窗口控制器
@@ -312,12 +308,7 @@ pub struct MainWindowController {
 
 impl MainWindowController {
     /// 创建新的主窗口控制器
-    pub fn new(
-        width: u32,
-        height: u32,
-        config_path: String,
-        config: AppConfig,
-    ) -> Result<Self> {
+    pub fn new(width: u32, height: u32, config_path: String, config: AppConfig) -> Result<Self> {
         let window =
             MainWindow::new().map_err(|e| anyhow::anyhow!("无法创建 Slint 窗口: {:?}", e))?;
 
@@ -379,9 +370,9 @@ impl MainWindowController {
 
         // 轨迹模型
         self.window
-            .set_left_trail(Rc::new(slint::VecModel::<HistoryPoint>::default()).into());
+            .set_left_trail(state.left_trail_model.clone().into());
         self.window
-            .set_right_trail(Rc::new(slint::VecModel::<HistoryPoint>::default()).into());
+            .set_right_trail(state.right_trail_model.clone().into());
 
         // 性能数据
         self.window.set_performance(PerformanceData {
@@ -412,14 +403,16 @@ impl MainWindowController {
         // 主题与语言（从 config 读入）
         apply_theme(&self.window, state.config.ui.theme != "light");
         apply_i18n(&self.window, &state.config.ui.language);
-        self.window.set_theme_is_dark(state.config.ui.theme != "light");
+        self.window
+            .set_theme_is_dark(state.config.ui.theme != "light");
         self.window
             .set_language(SharedString::from(state.config.ui.language.clone()));
 
         // 设置值从 config 同步（持久化生效）
         self.window
             .set_frame_rate(state.config.performance.target_fps as i32);
-        self.window.set_log_size(state.config.gamepad.history_size as i32);
+        self.window
+            .set_log_size(state.config.gamepad.history_size as i32);
         self.window
             .set_inner_deadzone(state.config.gamepad.deadzone_inner);
         self.window
@@ -494,7 +487,7 @@ impl MainWindowController {
                 s.config.performance.target_fps = (fps.clamp(30, 300)) as u32;
                 s.persist();
                 // 立即生效：按新帧率重启 UI 刷新 timer
-                ticker.set_interval(Duration::from_millis(1000 / fps.clamp(30, 300) as u64));
+                ticker.set_interval(ui_refresh_interval(fps));
             }
         });
         self.window.on_set_log_size({
@@ -648,7 +641,7 @@ impl MainWindowController {
         let ui = self.window.as_weak();
         let state2 = state.clone();
         let ticker2 = ticker.clone();
-        let interval = Duration::from_millis(1000 / self.config.performance.target_fps.max(30) as u64);
+        let interval = ui_refresh_interval(self.config.performance.target_fps as i32);
         ticker.start(slint::TimerMode::Repeated, interval, move || {
             if let Some(window) = ui.upgrade() {
                 state2.borrow_mut().refresh(&window);
@@ -666,8 +659,7 @@ impl MainWindowController {
 
 impl Default for MainWindowController {
     fn default() -> Self {
-        Self::new(1200, 800, "config.toml".into(), AppConfig::default())
-            .expect("无法创建默认窗口")
+        Self::new(1200, 800, "config.toml".into(), AppConfig::default()).expect("无法创建默认窗口")
     }
 }
 /// 应用主题色（暗/亮两套）
@@ -718,6 +710,62 @@ fn apply_theme(window: &MainWindow, dark: bool) {
     window.global::<Icons>().set_app_icon(app_icon_image());
 }
 
+fn ui_refresh_interval(fps: i32) -> Duration {
+    Duration::from_secs_f64(1.0 / f64::from(fps.clamp(30, 300)))
+}
+
+fn new_trail_model() -> Rc<slint::VecModel<HistoryPoint>> {
+    let model = slint::VecModel::<HistoryPoint>::default();
+    for _ in 0..MAX_TRAIL_DOTS {
+        model.push(HistoryPoint {
+            x: 0.0,
+            y: 0.0,
+            valid: false,
+        });
+    }
+    Rc::new(model)
+}
+
+fn clear_trail_model(model: &slint::VecModel<HistoryPoint>) {
+    for index in 0..model.row_count() {
+        if model.row_data(index).is_some_and(|point| point.valid) {
+            model.set_row_data(
+                index,
+                HistoryPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    valid: false,
+                },
+            );
+        }
+    }
+}
+
+fn update_trail_model(model: &slint::VecModel<HistoryPoint>, sampled: &[GamepadHistoryPoint]) {
+    for index in 0..MAX_TRAIL_DOTS {
+        let next = sampled.get(index).map_or(
+            HistoryPoint {
+                x: 0.0,
+                y: 0.0,
+                valid: false,
+            },
+            |point| HistoryPoint {
+                x: point.position.0,
+                y: point.position.1,
+                valid: true,
+            },
+        );
+        let changed = model.row_data(index).is_none_or(|current| {
+            current.valid != next.valid
+                || current.x.to_bits() != next.x.to_bits()
+                || current.y.to_bits() != next.y.to_bits()
+        });
+        if changed {
+            model.set_row_data(index, next);
+        }
+    }
+}
+
 /// 轨迹稀疏采样：越老的点越稀疏（sqrt 分布索引），保证长轨迹环绕一周仍可见轮廓
 ///
 /// 返回最多 max_dots 个点：新点（大索引）全保留密度高，老点按比例抽稀。
@@ -741,7 +789,13 @@ fn sparse_sample(points: &[GamepadHistoryPoint], max_dots: usize) -> Vec<Gamepad
 fn apply_i18n(window: &MainWindow, lang: &str) {
     let i18n = window.global::<I18n>();
     let zh = lang != "en";
-    let t = |a: &str, b: &str| -> SharedString { if zh { a.into() } else { b.into() } };
+    let t = |a: &str, b: &str| -> SharedString {
+        if zh {
+            a.into()
+        } else {
+            b.into()
+        }
+    };
     i18n.set_app_title(t("Gamepad Tool", "Gamepad Tool"));
     i18n.set_init_banner(t("正在初始化手柄系统...", "Initializing gamepad system..."));
     i18n.set_no_gamepad_banner(t(
@@ -855,3 +909,41 @@ fn app_icon_image() -> slint::Image {
     slint::Image::load_from_svg_data(svg.as_bytes()).unwrap_or_default()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_interval_keeps_fractional_milliseconds() {
+        assert_eq!(ui_refresh_interval(60), Duration::from_secs_f64(1.0 / 60.0));
+        assert_eq!(ui_refresh_interval(180), Duration::from_secs_f64(1.0 / 180.0));
+        assert_eq!(ui_refresh_interval(1), Duration::from_secs_f64(1.0 / 30.0));
+        assert_eq!(ui_refresh_interval(999), Duration::from_secs_f64(1.0 / 300.0));
+    }
+
+    #[test]
+    fn trail_model_is_reused_and_cleared_in_place() {
+        let model = new_trail_model();
+        let points = [
+            GamepadHistoryPoint {
+                timestamp: 1,
+                position: (0.25, -0.5),
+            },
+            GamepadHistoryPoint {
+                timestamp: 2,
+                position: (0.75, 0.5),
+            },
+        ];
+
+        update_trail_model(&model, &points);
+        assert_eq!(model.row_count(), MAX_TRAIL_DOTS);
+        assert!(model.row_data(0).unwrap().valid);
+        assert_eq!(model.row_data(1).unwrap().x, 0.75);
+        assert!(!model.row_data(2).unwrap().valid);
+
+        clear_trail_model(&model);
+        assert!(!model.row_data(0).unwrap().valid);
+        assert!(!model.row_data(1).unwrap().valid);
+        assert_eq!(model.row_count(), MAX_TRAIL_DOTS);
+    }
+}

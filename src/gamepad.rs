@@ -29,10 +29,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// 采集轮询间隔（毫秒）——数据事件率由手柄决定，此间隔只影响检测延迟
-const COLLECT_INTERVAL: Duration = Duration::from_millis(1);
-/// 共享状态发布间隔（毫秒）——批量写减少锁竞争
+/// 实时快照发布间隔——批量写减少锁竞争
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(4);
+/// 轨迹最多按显示刷新级别发布；历史未变化时不复制。
+const HISTORY_PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
+/// 统计卡无需按采集频率刷新。
+const STATS_PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 /// 每个设备保留的轨迹点数（UI 用）
 const HISTORY_CAP: usize = 4000; // 更长的历史窗口（UI 侧按"越老越稀疏"采样显示）
 /// 方向扇区数
@@ -44,8 +46,10 @@ pub struct DeviceEntry {
     pub descriptor: DeviceDescriptor,
     pub snapshot: InputSnapshot,
     pub stats: crate::stats::AnalyzerStats,
-    pub left_history: Vec<GamepadHistoryPoint>,
-    pub right_history: Vec<GamepadHistoryPoint>,
+    pub left_history: Arc<[GamepadHistoryPoint]>,
+    pub right_history: Arc<[GamepadHistoryPoint]>,
+    /// 与分析器轨迹版本一致；UI 用于跳过未变化模型。
+    pub history_revision: u64,
     pub connected: bool,
     /// 震动能力（Connected 时由后端查询，UI 据此显示滑杆）
     pub vibration: VibrationCapability,
@@ -76,6 +80,7 @@ pub struct GamepadManager {
     collector: Option<JoinHandle<()>>,
     /// "清空历史"请求队列（UI → 采集线程）
     clear_requests: Arc<Mutex<Vec<DeviceId>>>,
+    clear_pending: Arc<AtomicBool>,
     backend_name: &'static str,
     /// 记录日志开关（采集线程共享；关闭后停止轨迹/统计记录）
     record_log: Arc<AtomicBool>,
@@ -83,6 +88,7 @@ pub struct GamepadManager {
     debug_virtual: bool,
     /// 震动指令（UI 写入，采集线程应用到后端）
     vibration_cmd: Arc<RwLock<[f32; 4]>>,
+    vibration_revision: Arc<AtomicU32>,
 }
 
 impl GamepadManager {
@@ -97,10 +103,12 @@ impl GamepadManager {
             running: Arc::new(AtomicBool::new(false)),
             collector: None,
             clear_requests: Arc::new(Mutex::new(Vec::new())),
+            clear_pending: Arc::new(AtomicBool::new(false)),
             backend_name,
             record_log: Arc::new(AtomicBool::new(true)),
             debug_virtual,
             vibration_cmd: Arc::new(RwLock::new([0.0; 4])),
+            vibration_revision: Arc::new(AtomicU32::new(0)),
         })
     }
 
@@ -120,8 +128,10 @@ impl GamepadManager {
         let active_device = self.active_device.clone();
         let running = self.running.clone();
         let clear_requests = self.clear_requests.clone();
+        let clear_pending = self.clear_pending.clone();
         let record_log = self.record_log.clone();
         let vibration_cmd = self.vibration_cmd.clone();
+        let vibration_revision = self.vibration_revision.clone();
 
         self.collector = Some(
             std::thread::Builder::new()
@@ -129,17 +139,22 @@ impl GamepadManager {
                 .spawn(move || {
                     // 分析器（采集线程独占）
                     let mut analyzers: HashMap<DeviceId, GamepadAnalyzer> = HashMap::new();
-                    let mut last_publish = Instant::now();
+                    let now = Instant::now();
+                    let mut last_publish = now - PUBLISH_INTERVAL;
+                    let mut last_history_publish = now - HISTORY_PUBLISH_INTERVAL;
+                    let mut last_stats_publish = now - STATS_PUBLISH_INTERVAL;
                     let mut last_rate_update = Instant::now();
-                    let mut last_vibration = [0.0f32; 4];
+                    let mut last_vibration_revision: Option<u32> = None;
+                    let mut last_recording = record_log.load(Ordering::Relaxed);
+                    let mut events: Vec<BackendEvent> = Vec::with_capacity(16);
+                    let mut next_poll = Instant::now();
 
                     loop {
                         if !running.load(Ordering::Relaxed) {
                             break;
                         }
 
-                        let now = Instant::now();
-                        let mut events: Vec<BackendEvent> = Vec::with_capacity(16);
+                        events.clear();
                         if let Err(e) = backend.poll_events(&mut events) {
                             // 后端失败不崩溃：记录并继续
                             error!("后端 poll_events 失败: {e}");
@@ -149,13 +164,12 @@ impl GamepadManager {
                         let discovered = Instant::now();
 
                         // 消费"清空历史"请求
-                        let pending: Vec<DeviceId> = {
+                        if clear_pending.swap(false, Ordering::AcqRel) {
                             let mut guard = clear_requests.lock().unwrap();
-                            guard.drain(..).collect()
-                        };
-                        for id in pending {
-                            if let Some(a) = analyzers.get_mut(&id) {
-                                a.reset();
+                            for id in guard.drain(..) {
+                                if let Some(a) = analyzers.get_mut(&id) {
+                                    a.reset();
+                                }
                             }
                         }
 
@@ -166,11 +180,12 @@ impl GamepadManager {
                                     info!("设备接入: {} (id={})", desc.name, desc.id);
                                     let vib = backend.vibration_capability(desc.id);
                                     debug!("设备 {} 震动能力: {}", desc.name, vib.description);
-                                    let analyzer = GamepadAnalyzer::new(
+                                    let mut analyzer = GamepadAnalyzer::new(
                                         HISTORY_CAP,
                                         DIRECTION_SECTORS,
                                         backend.report_rate_hz(),
                                     );
+                                    analyzer.set_recording(last_recording);
                                     analyzers.insert(desc.id, analyzer);
                                     let mut map = devices.write().unwrap();
                                     map.insert(
@@ -179,8 +194,13 @@ impl GamepadManager {
                                             descriptor: desc.clone(),
                                             snapshot: InputSnapshot::default(),
                                             stats: Default::default(),
-                                            left_history: Vec::new(),
-                                            right_history: Vec::new(),
+                                            left_history: Arc::from(
+                                                Vec::<GamepadHistoryPoint>::new(),
+                                            ),
+                                            right_history: Arc::from(
+                                                Vec::<GamepadHistoryPoint>::new(),
+                                            ),
+                                            history_revision: 0,
                                             connected: true,
                                             vibration: vib,
                                         },
@@ -205,26 +225,25 @@ impl GamepadManager {
 
                         // 记录日志开关同步：关闭时停止轨迹/统计记录（数据保留，冻结显示）
                         let recording = record_log.load(Ordering::Relaxed);
-                        for analyzer in analyzers.values_mut() {
-                            analyzer.set_recording(recording);
+                        if recording != last_recording {
+                            for analyzer in analyzers.values_mut() {
+                                analyzer.set_recording(recording);
+                            }
+                            last_recording = recording;
                         }
 
                         // 应用震动指令（仅活跃设备；值变化才调用后端，避免刷屏）
                         {
-                            let cmd = *vibration_cmd.read().unwrap();
-                            if cmd != last_vibration {
-                                last_vibration = cmd;
+                            let revision = vibration_revision.load(Ordering::Acquire);
+                            if last_vibration_revision != Some(revision) {
+                                last_vibration_revision = Some(revision);
+                                let cmd = *vibration_cmd.read().unwrap();
                                 let target = active_device.load(Ordering::Relaxed);
-                                if let Some(dev) = devices
-                                    .read()
-                                    .unwrap()
-                                    .values()
-                                    .find(|e| {
-                                        e.descriptor.id == target
-                                            && e.connected
-                                            && e.vibration.supported
-                                    })
-                                {
+                                if let Some(dev) = devices.read().unwrap().values().find(|e| {
+                                    e.descriptor.id == target
+                                        && e.connected
+                                        && e.vibration.supported
+                                }) {
                                     if let Err(e) = backend.set_vibration(
                                         dev.descriptor.id,
                                         cmd[0],
@@ -237,43 +256,74 @@ impl GamepadManager {
                                 } else if cmd != [0.0; 4] {
                                     // 无可用设备：清空指令
                                     *vibration_cmd.write().unwrap() = [0.0; 4];
-                                    last_vibration = [0.0; 4];
                                 }
                             }
                         }
 
                         // 定期刷新后端动态报告率（真实报告率：WGI timestamp 率 / XInput packet 率）
-                        if now.duration_since(last_rate_update) >= Duration::from_millis(500) {
+                        let publish_now = Instant::now();
+                        if publish_now.duration_since(last_rate_update)
+                            >= Duration::from_millis(500)
+                        {
                             let rate = backend.take_report_rate();
                             debug!("后端报告率更新: {rate:?}");
                             for analyzer in analyzers.values_mut() {
                                 analyzer.set_report_rate(rate);
                             }
-                            last_rate_update = now;
+                            last_rate_update = publish_now;
                         }
 
                         // 周期性发布共享快照（批量写）
-                        if now.duration_since(last_publish) >= PUBLISH_INTERVAL {
+                        if publish_now.duration_since(last_publish) >= PUBLISH_INTERVAL {
+                            let publish_history = publish_now.duration_since(last_history_publish)
+                                >= HISTORY_PUBLISH_INTERVAL;
+                            let publish_stats = publish_now.duration_since(last_stats_publish)
+                                >= STATS_PUBLISH_INTERVAL;
                             let mut map = devices.write().unwrap();
                             for (id, entry) in map.iter_mut() {
                                 if entry.connected {
                                     if let Some(analyzer) = analyzers.get_mut(id) {
                                         entry.snapshot = analyzer.snapshot().clone();
-                                        entry.stats = analyzer.stats();
-                                        entry.left_history =
-                                            analyzer.left_history.iter().cloned().collect();
-                                        entry.right_history =
-                                            analyzer.right_history.iter().cloned().collect();
+                                        if publish_stats {
+                                            entry.stats = analyzer.stats();
+                                        }
+                                        let revision = analyzer.history_revision();
+                                        if publish_history && revision != entry.history_revision {
+                                            entry.left_history = Arc::from(
+                                                analyzer
+                                                    .left_history
+                                                    .iter()
+                                                    .cloned()
+                                                    .collect::<Vec<_>>(),
+                                            );
+                                            entry.right_history = Arc::from(
+                                                analyzer
+                                                    .right_history
+                                                    .iter()
+                                                    .cloned()
+                                                    .collect::<Vec<_>>(),
+                                            );
+                                            entry.history_revision = revision;
+                                        }
                                     }
                                 }
                             }
-                            last_publish = now;
+                            last_publish = publish_now;
+                            if publish_history {
+                                last_history_publish = publish_now;
+                            }
+                            if publish_stats {
+                                last_stats_publish = publish_now;
+                            }
                         }
 
-                        // 节流：保证 poll 间隔 >= 1ms
-                        let elapsed = now.elapsed();
-                        if elapsed < COLLECT_INTERVAL {
-                            std::thread::sleep(COLLECT_INTERVAL - elapsed);
+                        // 基于绝对 deadline 节流，避免每轮工作耗时造成持续漂移。
+                        next_poll += backend.poll_interval();
+                        let after_work = Instant::now();
+                        if after_work < next_poll {
+                            std::thread::sleep(next_poll - after_work);
+                        } else {
+                            next_poll = after_work;
                         }
                     }
 
@@ -328,6 +378,8 @@ impl GamepadManager {
         cmd[1] = right.clamp(0.0, 1.0);
         cmd[2] = left_trigger.clamp(0.0, 1.0);
         cmd[3] = right_trigger.clamp(0.0, 1.0);
+        drop(cmd);
+        self.vibration_revision.fetch_add(1, Ordering::Release);
     }
 
     /// 后端名称
@@ -395,6 +447,7 @@ impl GamepadManager {
     /// 请求清空指定设备的历史与统计（UI 线程调用，采集线程执行）
     pub fn clear_device_history(&self, id: DeviceId) {
         self.clear_requests.lock().unwrap().push(id);
+        self.clear_pending.store(true, Ordering::Release);
         log::info!("已请求清空设备 {id} 历史");
     }
 
@@ -442,4 +495,3 @@ impl InputBackend for UnavailableBackend {
         Ok(())
     }
 }
-

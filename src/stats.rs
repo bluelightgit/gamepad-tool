@@ -74,7 +74,7 @@ impl PollingStats {
 
     /// 记录一个间隔（us）。interval_us 必须 > 0（<=0 为时钟回拨/同批事件，直接丢弃）
     pub fn record_interval_us(&mut self, interval_us: f64) {
-        if !(interval_us > 0.0) || !interval_us.is_finite() {
+        if interval_us <= 0.0 || !interval_us.is_finite() {
             return;
         }
         self.n += 1;
@@ -191,7 +191,10 @@ impl PollingStats {
 }
 
 fn log2_bin(value: f64) -> usize {
-    let log2 = value.max(1.0).log2().clamp(HIST_FLOOR_LOG2, HIST_CEIL_LOG2 - 1e-9);
+    let log2 = value
+        .max(1.0)
+        .log2()
+        .clamp(HIST_FLOOR_LOG2, HIST_CEIL_LOG2 - 1e-9);
     (((log2 - HIST_FLOOR_LOG2) / HIST_STEP) as usize).min(HIST_BINS - 1)
 }
 
@@ -225,8 +228,8 @@ impl DirectionBins {
         // atan2 -> [0, 2π) 均匀分扇区，0 = 正右方向（屏幕东）
         let angle = f64::from(y).atan2(f64::from(x)); // [-π, π]
         let angle = (angle + 2.0 * std::f64::consts::PI) % (2.0 * std::f64::consts::PI);
-        let sector = ((angle / (2.0 * std::f64::consts::PI)) * self.sectors as f64) as usize
-            % self.sectors;
+        let sector =
+            ((angle / (2.0 * std::f64::consts::PI)) * self.sectors as f64) as usize % self.sectors;
         self.max_radius[sector] = self.max_radius[sector].max(r);
     }
 
@@ -388,6 +391,8 @@ pub struct GamepadAnalyzer {
     pub left_history: VecDeque<GamepadHistoryPoint>,
     pub right_history: VecDeque<GamepadHistoryPoint>,
     history_cap: usize,
+    /// 轨迹内容版本；采集线程据此避免重复发布未变化的历史。
+    history_revision: u64,
     last_event_time: Option<Instant>,
     /// 期望报告率（XInput 提供；gilrs 无 → None）
     expected_hz: Option<f64>,
@@ -412,6 +417,7 @@ impl GamepadAnalyzer {
             left_history: VecDeque::with_capacity(history_cap.min(500)),
             right_history: VecDeque::with_capacity(history_cap.min(500)),
             history_cap: history_cap.min(500),
+            history_revision: 0,
             last_event_time: None,
             expected_hz,
             report_rate: None,
@@ -442,22 +448,19 @@ impl GamepadAnalyzer {
 
         self.window_events += 1;
 
-        match event {
-            BackendEvent::AxisChanged { axis, .. } => {
-                match axis {
-                    Axis::LeftX | Axis::LeftY => {
-                        let (x, y) = (self.snapshot.axes[0], self.snapshot.axes[1]);
-                        self.left_radius.record(x, y);
-                        self.push_left(now, x, y);
-                    }
-                    Axis::RightX | Axis::RightY => {
-                        let (x, y) = (self.snapshot.axes[2], self.snapshot.axes[3]);
-                        self.right_radius.record(x, y);
-                        self.push_right(now, x, y);
-                    }
+        if let BackendEvent::AxisChanged { axis, .. } = event {
+            match axis {
+                Axis::LeftX | Axis::LeftY => {
+                    let (x, y) = (self.snapshot.axes[0], self.snapshot.axes[1]);
+                    self.left_radius.record(x, y);
+                    self.push_left(now, x, y);
+                }
+                Axis::RightX | Axis::RightY => {
+                    let (x, y) = (self.snapshot.axes[2], self.snapshot.axes[3]);
+                    self.right_radius.record(x, y);
+                    self.push_right(now, x, y);
                 }
             }
-            _ => {}
         }
     }
 
@@ -471,7 +474,10 @@ impl GamepadAnalyzer {
                 self.snapshot.last_event = now;
             }
             BackendEvent::ButtonChanged {
-                button, pressed, value, ..
+                button,
+                pressed,
+                value,
+                ..
             } => {
                 match button {
                     ButtonIdx::LeftTrigger => {
@@ -512,11 +518,27 @@ impl GamepadAnalyzer {
     }
 
     fn push_left(&mut self, now: Instant, x: f32, y: f32) {
-        Self::push_side(&mut self.left_history, self.history_cap, self.window_start, now, x, y);
+        Self::push_side(
+            &mut self.left_history,
+            self.history_cap,
+            self.window_start,
+            now,
+            x,
+            y,
+        );
+        self.history_revision = self.history_revision.wrapping_add(1);
     }
 
     fn push_right(&mut self, now: Instant, x: f32, y: f32) {
-        Self::push_side(&mut self.right_history, self.history_cap, self.window_start, now, x, y);
+        Self::push_side(
+            &mut self.right_history,
+            self.history_cap,
+            self.window_start,
+            now,
+            x,
+            y,
+        );
+        self.history_revision = self.history_revision.wrapping_add(1);
     }
 
     fn push_side(
@@ -544,6 +566,11 @@ impl GamepadAnalyzer {
     /// 最新快照引用
     pub fn snapshot(&self) -> &InputSnapshot {
         &self.snapshot
+    }
+
+    /// 当前轨迹版本。仅在轨迹内容发生变化或被清空时递增。
+    pub fn history_revision(&self) -> u64 {
+        self.history_revision
     }
 
     /// 汇总统计输出（记录关闭时返回冻结值，保证 UI 停止记录后数据不消失）
@@ -601,6 +628,7 @@ impl GamepadAnalyzer {
     pub fn reset(&mut self) {
         self.left_history.clear();
         self.right_history.clear();
+        self.history_revision = self.history_revision.wrapping_add(1);
         self.left_radius.reset();
         self.right_radius.reset();
         self.intervals.clear();
@@ -679,14 +707,8 @@ mod tests {
         let out = s.snapshot();
         let p50 = out.p50_us.unwrap();
         let p95 = out.p95_us.unwrap();
-        assert!(
-            (p50 - 5000.0).abs() <= 600.0,
-            "P50 = {p50} 应接近 5000"
-        );
-        assert!(
-            (p95 - 9500.0).abs() <= 600.0,
-            "P95 = {p95} 应接近 9500"
-        );
+        assert!((p50 - 5000.0).abs() <= 600.0, "P50 = {p50} 应接近 5000");
+        assert!((p95 - 9500.0).abs() <= 600.0, "P95 = {p95} 应接近 9500");
         assert!(out.p99_us.unwrap() <= 10000.0 + 600.0);
     }
 
@@ -709,7 +731,8 @@ mod tests {
     fn direction_bins_uniform_sectors() {
         let mut bins = DirectionBins::new(8);
         // 45° 方向 (0.707, 0.707)：atan2 = π/4 → 扇区 1
-        bins.record(0.7071, 0.7071);
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        bins.record(diagonal, diagonal);
         let radii = bins.sector_radii();
         assert!(
             approx(radii[1] as f64, 1.0, 1e-3),
@@ -776,29 +799,38 @@ mod tests {
         let mut a = GamepadAnalyzer::new(200, 8, Some(250.0));
         let now = Instant::now();
         // 连接事件 + 30 次圆周运动（间隔 4ms，250Hz 期望）
-        a.on_event(&BackendEvent::Connected(crate::types::DeviceDescriptor {
-            id: 0,
-            name: "test".into(),
-            vendor_id: None,
-            product_id: None,
-            guid: "".into(),
-            is_standard: true,
-            power: crate::types::PowerInfo::default(),
-        }), now);
+        a.on_event(
+            &BackendEvent::Connected(crate::types::DeviceDescriptor {
+                id: 0,
+                name: "test".into(),
+                vendor_id: None,
+                product_id: None,
+                guid: "".into(),
+                is_standard: true,
+                power: crate::types::PowerInfo::default(),
+            }),
+            now,
+        );
         for i in 0..120 {
             let t = now + std::time::Duration::from_micros(i * 4000);
             let ang = (i % 360) as f64 * std::f64::consts::PI / 180.0;
             let (x, y) = (ang.cos() as f32, ang.sin() as f32);
-            a.on_event(&BackendEvent::AxisChanged {
-                device: 0,
-                axis: Axis::LeftX,
-                value: x,
-            }, t);
-            a.on_event(&BackendEvent::AxisChanged {
-                device: 0,
-                axis: Axis::LeftY,
-                value: y,
-            }, t);
+            a.on_event(
+                &BackendEvent::AxisChanged {
+                    device: 0,
+                    axis: Axis::LeftX,
+                    value: x,
+                },
+                t,
+            );
+            a.on_event(
+                &BackendEvent::AxisChanged {
+                    device: 0,
+                    axis: Axis::LeftY,
+                    value: y,
+                },
+                t,
+            );
         }
         let s = a.stats();
         // 间隔约 4000us（同批双事件间隔为 0 被丢弃）
@@ -809,7 +841,7 @@ mod tests {
         // 圆度误差接近 0（半径恒 1）
         assert!(s.left_circularity.unwrap() < 0.05);
         // 快照轴值：最后一组事件为 i=119，角度 119°
-        let last_ang = (119 % 360) as f64 * std::f64::consts::PI / 180.0;
+        let last_ang = 119.0_f64 * std::f64::consts::PI / 180.0;
         let (ex, ey) = (last_ang.cos() as f32, last_ang.sin() as f32);
         assert!(approx(f64::from(a.snapshot().axes[0]), f64::from(ex), 0.05));
         assert!(approx(f64::from(a.snapshot().axes[1]), f64::from(ey), 0.05));
@@ -869,5 +901,36 @@ mod tests {
         let s3 = a.stats();
         let avg = s3.interval.avg_interval_us.unwrap();
         assert!(avg < 10000.0, "恢复后出现污染间隔: {avg}");
+    }
+
+    #[test]
+    fn analyzer_history_revision_only_tracks_history_changes() {
+        let mut analyzer = GamepadAnalyzer::new(32, 8, None);
+        let now = Instant::now();
+        assert_eq!(analyzer.history_revision(), 0);
+
+        analyzer.on_event(
+            &BackendEvent::ButtonChanged {
+                device: 0,
+                button: ButtonIdx::A,
+                pressed: true,
+                value: 1.0,
+            },
+            now,
+        );
+        assert_eq!(analyzer.history_revision(), 0);
+
+        analyzer.on_event(
+            &BackendEvent::AxisChanged {
+                device: 0,
+                axis: Axis::LeftX,
+                value: 0.5,
+            },
+            now,
+        );
+        assert_eq!(analyzer.history_revision(), 1);
+
+        analyzer.reset();
+        assert_eq!(analyzer.history_revision(), 2);
     }
 }
