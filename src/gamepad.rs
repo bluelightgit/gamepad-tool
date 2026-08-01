@@ -34,7 +34,7 @@ const COLLECT_INTERVAL: Duration = Duration::from_millis(1);
 /// 共享状态发布间隔（毫秒）——批量写减少锁竞争
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(4);
 /// 每个设备保留的轨迹点数（UI 用）
-const HISTORY_CAP: usize = 200;
+const HISTORY_CAP: usize = 4000; // 更长的历史窗口（UI 侧按"越老越稀疏"采样显示）
 /// 方向扇区数
 const DIRECTION_SECTORS: usize = 8;
 

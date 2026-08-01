@@ -169,16 +169,19 @@ impl WgiBackend {
                 wireless: false,
             };
         };
+        // 连接方式判定（两轮真机修正后定稿）：
+        // **只认电池状态**：Discharging（放电）= 无线手柄使用中；
+        // Charging（充电）/ Idle（有线满电）/ NotPresent（无电池）= 一律有线。
+        // 实测 IsWireless() 对 Xbox 无线手柄（硬件无线能力）无论有线/无线连接都
+        // 返回 true，会误判有线为无线，故完全弃用；
+        // 唯一例外：BatteryReport 读取失败（Unknown）时回退 IsWireless 兜底。
         let is_wireless = controller.IsWireless().unwrap_or(false);
-        // 连接方式判定（实测修正）：
-        // - Discharging（放电）= 无线手柄在使用中 → 无线
-        // - Charging（充电）= 当前由 USB 供电充电 → 有线（Xbox 无线手柄插 USB 时
-        //   IsWireless 也可能为 true，会把有线误判成无线，故以充电状态为准）
-        // - 其他（Idle/NotPresent/Unknown）= 无充电/放电信号，依赖 IsWireless
         let battery_status = report.Status().unwrap_or_default();
         let wireless = match battery_status {
             windows::System::Power::BatteryStatus::Discharging => true,
-            windows::System::Power::BatteryStatus::Charging => false,
+            windows::System::Power::BatteryStatus::NotPresent
+            | windows::System::Power::BatteryStatus::Idle
+            | windows::System::Power::BatteryStatus::Charging => false,
             _ => is_wireless,
         };
         let design = report

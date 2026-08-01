@@ -48,38 +48,78 @@ export struct PerformanceData {
     circle-samples-r: int,
 }
 
-// ---------- 主题 ----------
+// ---------- 主题（可切换；Rust 侧按配置写入颜色集） ----------
 
-export global AppTheme {
-    out property <color> primary-color: #2563eb;
-    out property <color> success-color: #10b981;
-    out property <color> warning-color: #f59e0b;
-    out property <color> danger-color: #ef4444;
-    out property <color> background-dark: #1e1e1e;
-    out property <color> surface-dark: #2d2d2d;
-    out property <color> surface-light: #3d3d3d;
-    out property <color> text-primary: #ffffff;
-    out property <color> text-secondary: #94a3b8;
-    out property <color> border-color: #555555;
+export global Theme {
+    in-out property <bool> is-dark: true;
+    in-out property <color> primary: #2563eb;
+    in-out property <color> success: #10b981;
+    in-out property <color> warning: #f59e0b;
+    in-out property <color> danger: #ef4444;
+    in-out property <color> background: #1e1e1e;
+    in-out property <color> surface: #2d2d2d;
+    in-out property <color> surface2: #3d3d3d;
+    in-out property <color> text: #ffffff;
+    in-out property <color> text2: #94a3b8;
+    in-out property <color> border: #555555;
+}
+
+// ---------- 界面文案（i18n；Rust 侧按语言填充） ----------
+
+export global I18n {
+    in-out property <string> app-title: "🎮 Gamepad Tool";
+    in-out property <string> init-banner: "正在初始化手柄系统...";
+    in-out property <string> no-gamepad-banner: "未检测到手柄 - 请连接手柄，或检查输入后端";
+    in-out property <string> gamepad-id: "手柄";
+    in-out property <string> wireless: "📶 无线";
+    in-out property <string> wired: "🔌 有线";
+    in-out property <string> vib-title: "🎮 震动测试: ";
+    in-out property <string> vib-unsupported: "当前设备/后端不支持震动";
+    in-out property <string> vib-left: "左马达";
+    in-out property <string> vib-right: "右马达";
+    in-out property <string> vib-trigger: "扳机马达";
+    in-out property <string> vib-test: "⚡ 测试 1 秒";
+    in-out property <string> vib-stop: "■ 停止";
+    in-out property <string> stat-rate-avg: "轮询率 (Avg)";
+    in-out property <string> stat-rate-min: "轮询率 (Min)";
+    in-out property <string> stat-rate-max: "轮询率 (Max)";
+    in-out property <string> stat-interval: "平均间隔";
+    in-out property <string> stat-circle-l: "圆度误差 L";
+    in-out property <string> stat-circle-r: "圆度误差 R";
+    in-out property <string> stat-data-rate: "数据率";
+    in-out property <string> stat-coverage: "覆盖 L/R";
+    in-out property <string> stat-drop: "丢帧率";
+    in-out property <string> stat-samples-l: "圆度样本 L";
+    in-out property <string> stat-samples-r: "圆度样本 R";
+    in-out property <string> clear-history: "🗑 清空历史";
+    in-out property <string> record-on: "● 记录中";
+    in-out property <string> record-off: "○ 暂停记录";
+    in-out property <string> set-backend: "输入后端（切换后自动重启采集）";
+    in-out property <string> set-frame-rate: "帧率";
+    in-out property <string> set-log-size: "日志大小";
+    in-out property <string> set-inner-dz: "内死区: ";
+    in-out property <string> set-outer-dz: "外死区: ";
+    in-out property <string> set-record: "记录日志";
+    in-out property <string> set-language: "语言 / Language";
+    in-out property <string> set-theme: "主题 / Theme";
+    in-out property <string> theme-dark: "🌙 暗色";
+    in-out property <string> theme-light: "☀ 亮色";
+    in-out property <string> lang-zh: "中文";
+    in-out property <string> lang-en: "English";
+    in-out property <string> btn-wgi: "WGI 直连";
+    in-out property <string> btn-gilrs: "gilrs (SDL)";
+    in-out property <string> btn-xinput: "XInput";
 }
 
 // ---------- 通用组件 ----------
 
 component Card inherits Rectangle {
-    in property <string> title: "";
-    background: AppTheme.surface-dark;
+    background: Theme.surface;
     border-radius: 8px;
 
     VerticalLayout {
         padding: 8px;
         spacing: 8px;
-
-        Text {
-            text: title;
-            font-size: 13px;
-            font-weight: 700;
-            color: AppTheme.text-primary;
-        }
 
         @children
     }
@@ -96,9 +136,9 @@ component PadButton inherits Rectangle {
     horizontal-stretch: 1;
     vertical-stretch: 1;
     border-radius: 7px;
-    background: is-pressed ? AppTheme.primary-color : AppTheme.surface-light;
+    background: is-pressed ? Theme.primary : Theme.surface2;
     border-width: 1.5px;
-    border-color: is-pressed ? AppTheme.primary-color.brighter(50%) : AppTheme.border-color;
+    border-color: is-pressed ? Theme.primary.brighter(50%) : Theme.border;
     clip: true;
 
     animate background, border-color { duration: 60ms; }
@@ -109,14 +149,14 @@ component PadButton inherits Rectangle {
         y: parent.height - parent.height * value;
         width: parent.width;
         height: parent.height * value;
-        background: is-pressed ? AppTheme.success-color.transparentize(35%) : AppTheme.warning-color.transparentize(60%);
+        background: is-pressed ? Theme.success.transparentize(35%) : Theme.warning.transparentize(60%);
     }
 
     Text {
         text: label;
         font-size: 12px;
         font-weight: 700;
-        color: is-pressed ? AppTheme.text-primary : AppTheme.text-secondary;
+        color: is-pressed ? Theme.text : Theme.text2;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -125,8 +165,8 @@ component PadButton inherits Rectangle {
 // 状态横幅
 component StatusBanner inherits Rectangle {
     in property <string> status-text: "";
-    in property <color> status-color: AppTheme.surface-light;
-    in property <color> status-text-color: AppTheme.text-primary;
+    in property <color> status-color: Theme.surface2;
+    in property <color> status-text-color: Theme.text;
 
     height: 36px;
     border-radius: 8px;
@@ -142,46 +182,48 @@ component StatusBanner inherits Rectangle {
 }
 
 // 摇杆可视化：轨迹 + 死区圈 + 十字线 + 读数
+// 圆区域取 MIN(可用宽, 可用高)，窗口缩放时不留空白
 component JoystickVisualizer inherits Rectangle {
     in property <JoystickPosition> position: { x: 0, y: 0 };
     in property <[HistoryPoint]> trail: [];
     in property <float> inner-deadzone: 0.05;
     in property <float> outer-deadzone: 1.0;
-    in property <string> label: "Stick";
 
-    width: 200px;
-    height: 232px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    min-width: 150px;
+    min-height: 150px;
 
     VerticalLayout {
         spacing: 5px;
 
-        Text {
-            text: label;
-            font-size: 11px;
-            color: AppTheme.text-secondary;
-            horizontal-alignment: center;
-        }
-
+        // 圆形可视区：正方形 = min(区域宽, 区域高)，居中放置
         Rectangle {
-            width: 190px;
-            height: 190px;
-            border-radius: 95px;
-            background: AppTheme.surface-light;
-            border-width: 2px;
-            border-color: AppTheme.border-color;
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+
+            Rectangle {
+                width: Math.min(parent.width, parent.height);
+                height: Math.min(parent.width, parent.height);
+                x: (parent.width - Math.min(parent.width, parent.height)) / 2;
+                y: (parent.height - Math.min(parent.width, parent.height)) / 2;
+                border-radius: Math.min(parent.width, parent.height) / 2;
+                background: Theme.surface2;
+                border-width: 2px;
+                border-color: Theme.border;
 
             // 网格背景（4x4）
             for i in [1, 2, 3]: Rectangle {
                 x: parent.width * i / 4;
                 width: 1px;
                 height: parent.height;
-                background: AppTheme.border-color.transparentize(70%);
+                background: Theme.border.transparentize(70%);
             }
             for i in [1, 2, 3]: Rectangle {
                 y: parent.height * i / 4;
                 width: parent.width;
                 height: 1px;
-                background: AppTheme.border-color.transparentize(70%);
+                background: Theme.border.transparentize(70%);
             }
 
             // 中心十字线
@@ -189,13 +231,13 @@ component JoystickVisualizer inherits Rectangle {
                 x: parent.width / 2 - 0.5px;
                 width: 1px;
                 height: parent.height;
-                background: AppTheme.text-secondary.transparentize(60%);
+                background: Theme.text2.transparentize(60%);
             }
             Rectangle {
                 y: parent.height / 2 - 0.5px;
                 width: parent.width;
                 height: 1px;
-                background: AppTheme.text-secondary.transparentize(60%);
+                background: Theme.text2.transparentize(60%);
             }
 
             // 内死区圈
@@ -206,7 +248,7 @@ component JoystickVisualizer inherits Rectangle {
                 height: parent.height * inner-deadzone;
                 border-radius: parent.width * inner-deadzone / 2;
                 border-width: 1px;
-                border-color: AppTheme.warning-color.transparentize(50%);
+                border-color: Theme.warning.transparentize(50%);
             }
 
             // 外死区圈（上限）
@@ -217,7 +259,7 @@ component JoystickVisualizer inherits Rectangle {
                 height: parent.height * outer-deadzone;
                 border-radius: parent.width * outer-deadzone / 2;
                 border-width: 1px;
-                border-color: AppTheme.danger-color.transparentize(60%);
+                border-color: Theme.danger.transparentize(60%);
             }
 
             // 外圈
@@ -228,7 +270,7 @@ component JoystickVisualizer inherits Rectangle {
                 height: parent.height - 8px;
                 border-radius: (parent.width - 8px) / 2;
                 border-width: 1px;
-                border-color: AppTheme.border-color.transparentize(50%);
+                border-color: Theme.border.transparentize(50%);
             }
 
             // 历史轨迹（点带 + 尾部渐隐；Slint 1.14 Path 不支持动态命令，用点阵近似）
@@ -238,7 +280,7 @@ component JoystickVisualizer inherits Rectangle {
                 width: 3px;
                 height: 3px;
                 border-radius: 1.5px;
-                background: AppTheme.success-color.transparentize(30% + 60% * index / Math.max(trail.length, 1));
+                background: Theme.success.transparentize(30% + 60% * index / Math.max(trail.length, 1));
             }
 
             // 当前位置指示器
@@ -248,9 +290,10 @@ component JoystickVisualizer inherits Rectangle {
                 width: 14px;
                 height: 14px;
                 border-radius: 7px;
-                background: AppTheme.success-color;
+                background: Theme.success;
                 border-width: 2px;
-                border-color: AppTheme.text-primary;
+                border-color: Theme.text;
+            }
             }
         }
 
@@ -261,12 +304,12 @@ component JoystickVisualizer inherits Rectangle {
             Text {
                 text: "X: " + Math.round(position.x * 1000) / 1000;
                 font-size: 11px;
-                color: AppTheme.text-secondary;
+                color: Theme.text2;
             }
             Text {
                 text: "Y: " + Math.round(position.y * 1000) / 1000;
                 font-size: 11px;
-                color: AppTheme.text-secondary;
+                color: Theme.text2;
             }
         }
     }
@@ -276,9 +319,9 @@ component JoystickVisualizer inherits Rectangle {
 component StatCard inherits Rectangle {
     in property <string> label: "";
     in property <string> value: "--";
-    in property <color> value-color: AppTheme.success-color;
+    in property <color> value-color: Theme.success;
 
-    background: AppTheme.surface-light;
+    background: Theme.surface2;
     border-radius: 7px;
 
     VerticalLayout {
@@ -289,7 +332,7 @@ component StatCard inherits Rectangle {
         Text {
             text: label;
             font-size: 10px;
-            color: AppTheme.text-secondary;
+            color: Theme.text2;
             horizontal-alignment: center;
         }
 
@@ -306,10 +349,10 @@ component StatCard inherits Rectangle {
 // ---------- 主窗口 ----------
 
 export component MainWindow inherits Window {
-    title: "Gamepad Tool";
+    title: I18n.app-title;
     preferred-width: 1200px;
     preferred-height: 800px;
-    background: AppTheme.background-dark;
+    background: Theme.background;
 
     // ---- 数据属性 ----
     in-out property <[GamepadInfo]> gamepads: [];
@@ -349,6 +392,8 @@ export component MainWindow inherits Window {
     in-out property <float> outer-deadzone: 1.0;
     in-out property <bool> record-log: false;
     in-out property <bool> settings-open: false;
+    in-out property <bool> theme-is-dark: true;
+    in-out property <string> language: "zh";
 
     // 震动测试
     in-out property <string> vibration-cap-text: "";
@@ -371,6 +416,8 @@ export component MainWindow inherits Window {
     callback set-vibration(float, float, float);
     callback vibration-test();
     callback vibration-stop();
+    callback set-theme(string);
+    callback set-language(string);
 
     VerticalBox {
         padding: 0px;
@@ -379,7 +426,7 @@ export component MainWindow inherits Window {
         // 顶部工具栏
         Rectangle {
             height: 46px;
-            background: AppTheme.primary-color;
+            background: Theme.primary;
 
             HorizontalLayout {
                 padding-left: 16px;
@@ -387,17 +434,17 @@ export component MainWindow inherits Window {
                 spacing: 10px;
 
                 Text {
-                    text: "🎮 Gamepad Tool";
+                    text: I18n.app-title;
                     font-size: 18px;
                     font-weight: 700;
-                    color: AppTheme.text-primary;
+                    color: Theme.text;
                     vertical-alignment: center;
                 }
 
                 Text {
                     text: backend-name;
                     font-size: 11px;
-                    color: AppTheme.text-primary.transparentize(25%);
+                    color: Theme.text.transparentize(25%);
                     vertical-alignment: center;
                 }
 
@@ -407,20 +454,20 @@ export component MainWindow inherits Window {
                     text: "FPS " + Math.round(performance.fps);
                     font-size: 13px;
                     font-weight: 600;
-                    color: AppTheme.text-primary;
+                    color: Theme.text;
                     vertical-alignment: center;
                 }
                 Text {
                     text: Math.round(performance.memory-mb * 10) / 10 + " MB";
                     font-size: 13px;
-                    color: AppTheme.text-primary;
+                    color: Theme.text;
                     vertical-alignment: center;
                 }
                 Text {
                     text: Math.round(performance.rate-avg) + " Hz";
                     font-size: 13px;
                     font-weight: 600;
-                    color: AppTheme.success-color;
+                    color: Theme.success;
                     vertical-alignment: center;
                 }
 
@@ -441,7 +488,7 @@ export component MainWindow inherits Window {
                     width: 80%;
                     height: 80%;
                     border-radius: 21px;
-                    background: parent.has_hover ? AppTheme.text-primary.transparentize(75%) : transparent;
+                    background: parent.has_hover ? Theme.text.transparentize(75%) : transparent;
                 }
 
                 Text {
@@ -451,7 +498,7 @@ export component MainWindow inherits Window {
                     height: 100%;
                     x: 0.5px;
                     y: 3px;
-                    color: AppTheme.text-primary;
+                    color: Theme.text;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -465,17 +512,17 @@ export component MainWindow inherits Window {
 
         // 状态横幅
         if is-initializing: StatusBanner {
-            status-text: "正在初始化手柄系统...";
-            status-color: AppTheme.surface-light;
+            status-text: I18n.init-banner;
+            status-color: Theme.surface2;
         }
         if has-error: StatusBanner {
             status-text: error-message;
-            status-color: AppTheme.danger-color;
+            status-color: Theme.danger;
         }
         if !has-gamepad && !is-initializing && !has-error: StatusBanner {
-            status-text: "未检测到手柄 - 请连接手柄，或检查输入后端";
-            status-color: AppTheme.warning-color.transparentize(30%);
-            status-text-color: AppTheme.text-primary;
+            status-text: I18n.no-gamepad-banner;
+            status-color: Theme.warning.transparentize(30%);
+            status-text-color: Theme.text;
         }
 
         ScrollView {
@@ -485,7 +532,6 @@ export component MainWindow inherits Window {
 
                 // 手柄选择卡片行
                 Card {
-                    title: "游戏手柄";
 
                     HorizontalLayout {
                         spacing: 8px;
@@ -495,10 +541,10 @@ export component MainWindow inherits Window {
                             height: 76px;
                             border-radius: 7px;
                             background: gamepad.is-connected ?
-                                (active-gamepad-id == gamepad.id ? AppTheme.primary-color : AppTheme.surface-light) :
-                                AppTheme.surface-light.transparentize(40%);
+                                (active-gamepad-id == gamepad.id ? Theme.primary : Theme.surface2) :
+                                Theme.surface2.transparentize(40%);
                             border-width: 2px;
-                            border-color: active-gamepad-id == gamepad.id ? AppTheme.primary-color.brighter(30%) : AppTheme.border-color;
+                            border-color: active-gamepad-id == gamepad.id ? Theme.primary.brighter(30%) : Theme.border;
 
                             VerticalLayout {
                                 padding: 8px;
@@ -510,20 +556,20 @@ export component MainWindow inherits Window {
                                         width: 9px;
                                         height: 9px;
                                         border-radius: 5px;
-                                        background: gamepad.is-connected ? AppTheme.success-color : AppTheme.danger-color;
+                                        background: gamepad.is-connected ? Theme.success : Theme.danger;
                                     }
                                     Text {
-                                        text: "手柄 " + gamepad.id;
+                                        text: I18n.gamepad-id + " " + gamepad.id;
                                         font-size: 12px;
                                         font-weight: 600;
-                                        color: AppTheme.text-primary;
+                                        color: Theme.text;
                                     }
                                 }
 
                                 Text {
                                     text: gamepad.name;
                                     font-size: 10px;
-                                    color: AppTheme.text-secondary;
+                                    color: Theme.text2;
                                     overflow: elide;
                                 }
 
@@ -531,9 +577,9 @@ export component MainWindow inherits Window {
                                     spacing: 6px;
 
                                     Text {
-                                        text: gamepad.wireless ? "📶 无线" : "🔌 有线";
+                                        text: gamepad.wireless ? I18n.wireless : I18n.wired;
                                         font-size: 10px;
-                                        color: gamepad.wireless ? AppTheme.warning-color : AppTheme.text-secondary;
+                                        color: gamepad.wireless ? Theme.warning : Theme.text2;
                                     }
 
                                     if gamepad.battery-level >= 0: HorizontalLayout {
@@ -542,19 +588,19 @@ export component MainWindow inherits Window {
                                             width: 50px;
                                             height: 5px;
                                             border-radius: 3px;
-                                            background: AppTheme.surface-dark;
+                                            background: Theme.surface;
                                             Rectangle {
                                                 width: parent.width * gamepad.battery-level / 100;
                                                 height: parent.height;
                                                 border-radius: parent.border-radius;
-                                                background: gamepad.battery-level > 50 ? AppTheme.success-color :
-                                                    gamepad.battery-level > 20 ? AppTheme.warning-color : AppTheme.danger-color;
+                                                background: gamepad.battery-level > 50 ? Theme.success :
+                                                    gamepad.battery-level > 20 ? Theme.warning : Theme.danger;
                                             }
                                         }
                                         Text {
                                             text: gamepad.battery-level + "%" + (gamepad.charging ? " 🔋" : "");
                                             font-size: 9px;
-                                            color: AppTheme.text-secondary;
+                                            color: Theme.text2;
                                         }
                                     }
                                 }
@@ -578,7 +624,6 @@ export component MainWindow inherits Window {
 
                     // 左：摇杆可视化
                     Card {
-                        title: "摇杆状态（轨迹 + 死区）";
                         horizontal-stretch: 1;
 
                         HorizontalLayout {
@@ -586,7 +631,6 @@ export component MainWindow inherits Window {
                             alignment: center;
 
                             JoystickVisualizer {
-                                label: "左摇杆";
                                 position: left-stick;
                                 trail: left-trail;
                                 inner-deadzone: inner-deadzone;
@@ -594,7 +638,6 @@ export component MainWindow inherits Window {
                             }
 
                             JoystickVisualizer {
-                                label: "右摇杆";
                                 position: right-stick;
                                 trail: right-trail;
                                 inner-deadzone: inner-deadzone;
@@ -606,7 +649,6 @@ export component MainWindow inherits Window {
                     // 右：按钮状态（索引与 ButtonIdx 对齐：
                     // 0-3 ABXY / 4-5 LB RB / 6-7 Back Start / 8-9 L3 R3 / 10-13 DPad / 14-15 LT RT）
                     Card {
-                        title: "按钮状态 + 震动测试";
                         width: 300px;
 
                         VerticalLayout {
@@ -615,25 +657,25 @@ export component MainWindow inherits Window {
                             // ---- 震动测试区（能力随协议显示） ----
                             Rectangle {
                                 border-radius: 7px;
-                                background: AppTheme.surface-dark.transparentize(50%);
+                                background: Theme.surface.transparentize(50%);
 
                                 VerticalLayout {
                                     padding: 8px;
                                     spacing: 6px;
 
                                     Text {
-                                        text: "🎮 震动测试: " + vibration-cap-text;
+                                        text: I18n.vib-title + vibration-cap-text;
                                         font-size: 11px;
-                                        color: vibration-cap-text == "" ? AppTheme.text-secondary : AppTheme.text-primary;
+                                        color: vibration-cap-text == "" ? Theme.text2 : Theme.text;
                                     }
 
                                     if vib-left: HorizontalLayout {
                                         spacing: 8px;
                                         Text {
-                                            text: "左马达";
+                                            text: I18n.vib-left;
                                             font-size: 11px;
                                             width: 42px;
-                                            color: AppTheme.text-secondary;
+                                            color: Theme.text2;
                                             vertical-alignment: center;
                                         }
                                         Slider {
@@ -650,7 +692,7 @@ export component MainWindow inherits Window {
                                             text: Math.round(vib-left-value * 100) + "%";
                                             font-size: 10px;
                                             width: 34px;
-                                            color: AppTheme.text-primary;
+                                            color: Theme.text;
                                             vertical-alignment: center;
                                         }
                                     }
@@ -658,10 +700,10 @@ export component MainWindow inherits Window {
                                     if vib-right: HorizontalLayout {
                                         spacing: 8px;
                                         Text {
-                                            text: "右马达";
+                                            text: I18n.vib-right;
                                             font-size: 11px;
                                             width: 42px;
-                                            color: AppTheme.text-secondary;
+                                            color: Theme.text2;
                                             vertical-alignment: center;
                                         }
                                         Slider {
@@ -678,7 +720,7 @@ export component MainWindow inherits Window {
                                             text: Math.round(vib-right-value * 100) + "%";
                                             font-size: 10px;
                                             width: 34px;
-                                            color: AppTheme.text-primary;
+                                            color: Theme.text;
                                             vertical-alignment: center;
                                         }
                                     }
@@ -686,10 +728,10 @@ export component MainWindow inherits Window {
                                     if vib-trigger: HorizontalLayout {
                                         spacing: 8px;
                                         Text {
-                                            text: "扳机马达";
+                                            text: I18n.vib-trigger;
                                             font-size: 11px;
                                             width: 42px;
-                                            color: AppTheme.text-secondary;
+                                            color: Theme.text2;
                                             vertical-alignment: center;
                                         }
                                         Slider {
@@ -706,7 +748,7 @@ export component MainWindow inherits Window {
                                             text: Math.round(vib-trigger-value * 100) + "%";
                                             font-size: 10px;
                                             width: 34px;
-                                            color: AppTheme.text-primary;
+                                            color: Theme.text;
                                             vertical-alignment: center;
                                         }
                                     }
@@ -717,10 +759,10 @@ export component MainWindow inherits Window {
                                             width: 86px;
                                             height: 26px;
                                             border-radius: 6px;
-                                            background: AppTheme.primary-color;
+                                            background: Theme.primary;
 
                                             Text {
-                                                text: "⚡ 测试 1 秒";
+                                                text: I18n.vib-test;
                                                 font-size: 11px;
                                                 width: parent.width;
                                                 height: parent.height;
@@ -737,10 +779,10 @@ export component MainWindow inherits Window {
                                             width: 60px;
                                             height: 26px;
                                             border-radius: 6px;
-                                            background: AppTheme.danger-color;
+                                            background: Theme.danger;
 
                                             Text {
-                                                text: "■ 停止";
+                                                text: I18n.vib-stop;
                                                 font-size: 11px;
                                                 width: parent.width;
                                                 height: parent.height;
@@ -759,7 +801,7 @@ export component MainWindow inherits Window {
 
                             Rectangle {
                                 height: 1px;
-                                background: AppTheme.border-color.transparentize(60%);
+                                background: Theme.border.transparentize(60%);
                             }
 
                             GridLayout {
@@ -797,49 +839,48 @@ export component MainWindow inherits Window {
 
                 // 性能统计
                 Card {
-                    title: "性能统计";
 
                     HorizontalLayout {
                         spacing: 10px;
 
                         StatCard {
-                            label: "轮询率 (Avg)";
+                            label: I18n.stat-rate-avg;
                             value: performance.rate-avg > 0 ? Math.round(performance.rate-avg) + " Hz" : "--";
                         }
                         StatCard {
-                            label: "轮询率 (Min)";
+                            label: I18n.stat-rate-min;
                             value: performance.rate-min > 0 ? Math.round(performance.rate-min) + " Hz" : "--";
-                            value-color: AppTheme.warning-color;
+                            value-color: Theme.warning;
                         }
                         StatCard {
-                            label: "轮询率 (Max)";
+                            label: I18n.stat-rate-max;
                             value: performance.rate-max > 0 ? Math.round(performance.rate-max) + " Hz" : "--";
-                            value-color: AppTheme.primary-color;
+                            value-color: Theme.primary;
                         }
                         StatCard {
-                            label: "平均间隔";
+                            label: I18n.stat-interval;
                             value: performance.avg-interval-ms > 0 ? Math.round(performance.avg-interval-ms * 10) / 10 + " ms" : "--";
-                            value-color: AppTheme.text-primary;
+                            value-color: Theme.text;
                         }
                         StatCard {
-                            label: "圆度误差 L";
+                            label: I18n.stat-circle-l;
                             value: performance.error-l >= 0 ? Math.round(performance.error-l * 10000) / 100 + " %" : "--";
-                            value-color: performance.error-l > 0.15 ? AppTheme.danger-color : AppTheme.success-color;
+                            value-color: performance.error-l > 0.15 ? Theme.danger : Theme.success;
                         }
                         StatCard {
-                            label: "圆度误差 R";
+                            label: I18n.stat-circle-r;
                             value: performance.error-r >= 0 ? Math.round(performance.error-r * 10000) / 100 + " %" : "--";
-                            value-color: performance.error-r > 0.15 ? AppTheme.danger-color : AppTheme.success-color;
+                            value-color: performance.error-r > 0.15 ? Theme.danger : Theme.success;
                         }
                         StatCard {
-                            label: "数据率";
+                            label: I18n.stat-data-rate;
                             value: performance.sample-hz > 0 ? Math.round(performance.sample-hz) + " Hz" : "--";
-                            value-color: AppTheme.text-secondary;
+                            value-color: Theme.text2;
                         }
                         StatCard {
-                            label: "覆盖 L/R";
+                            label: I18n.stat-coverage;
                             value: Math.round(performance.coverage-l * 100) + "/" + Math.round(performance.coverage-r * 100);
-                            value-color: AppTheme.text-secondary;
+                            value-color: Theme.text2;
                         }
                     }
 
@@ -847,19 +888,19 @@ export component MainWindow inherits Window {
                         spacing: 10px;
 
                         StatCard {
-                            label: "丢帧率";
+                            label: I18n.stat-drop;
                             value: performance.drop-rate >= 0 ? Math.round(performance.drop-rate * 10000) / 100 + " %" : "--";
-                            value-color: performance.drop-rate > 0.05 ? AppTheme.danger-color : AppTheme.success-color;
+                            value-color: performance.drop-rate > 0.05 ? Theme.danger : Theme.success;
                         }
                         StatCard {
-                            label: "圆度样本 L";
+                            label: I18n.stat-samples-l;
                             value: performance.circle-samples-l >= 30 ? "" + performance.circle-samples-l : performance.circle-samples-l + "/30";
-                            value-color: performance.circle-samples-l >= 30 ? AppTheme.success-color : AppTheme.warning-color;
+                            value-color: performance.circle-samples-l >= 30 ? Theme.success : Theme.warning;
                         }
                         StatCard {
-                            label: "圆度样本 R";
+                            label: I18n.stat-samples-r;
                             value: performance.circle-samples-r >= 30 ? "" + performance.circle-samples-r : performance.circle-samples-r + "/30";
-                            value-color: performance.circle-samples-r >= 30 ? AppTheme.success-color : AppTheme.warning-color;
+                            value-color: performance.circle-samples-r >= 30 ? Theme.success : Theme.warning;
                         }
 
                         // 操作按钮
@@ -867,14 +908,14 @@ export component MainWindow inherits Window {
                             width: 120px;
                             height: 44px;
                             border-radius: 8px;
-                            background: AppTheme.surface-light;
+                            background: Theme.surface2;
 
                             Text {
-                                text: "🗑 清空历史";
+                                text: I18n.clear-history;
                                 font-size: 13px;
                                 width: parent.width;
                                 height: parent.height;
-                                color: AppTheme.text-primary;
+                                color: Theme.text;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -888,14 +929,14 @@ export component MainWindow inherits Window {
                             width: 130px;
                             height: 44px;
                             border-radius: 8px;
-                            background: record-log ? AppTheme.success-color : AppTheme.surface-light;
+                            background: record-log ? Theme.success : Theme.surface2;
 
                             Text {
-                                text: record-log ? "● 记录中" : "○ 暂停记录";
+                                text: record-log ? I18n.record-on : I18n.record-off;
                                 font-size: 13px;
                                 width: parent.width;
                                 height: parent.height;
-                                color: AppTheme.text-primary;
+                                color: Theme.text;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -913,19 +954,19 @@ export component MainWindow inherits Window {
     // 设置面板
     settings-popup := PopupWindow {
         // 位于设置按钮左下方（按钮在右上角：右缘 - 弹窗宽 - 按钮宽 - 边距）
-        x: parent.width - 360px - 8px;
+        x: parent.width - 374px;
         y: 54px;
         width: 360px;
-        height: 540px;
+        height: 660px;
 
         // 背景层（PopupWindow 本身透明，需要自绘背景）
         Rectangle {
             width: 100%;
             height: 100%;
-            background: AppTheme.surface-dark;
+            background: Theme.surface;
             border-radius: 10px;
             border-width: 1px;
-            border-color: AppTheme.border-color;
+            border-color: Theme.border;
 
             VerticalLayout {
                 padding: 16px;
@@ -933,18 +974,18 @@ export component MainWindow inherits Window {
 
             Rectangle {
                 height: 1px;
-                background: AppTheme.border-color.transparentize(60%);
+                background: Theme.border.transparentize(60%);
             }
 
             Text {
-                text: "输入后端（切换后自动重启采集）";
+                text: I18n.set-backend;
                 font-size: 13px;
-                color: AppTheme.text-primary;
+                color: Theme.text;
             }
             HorizontalLayout {
                 spacing: 8px;
                 for bk in ["wgi", "gilrs", "xinput"]: Button {
-                    text: bk == "wgi" ? "WGI 直连" : bk == "gilrs" ? "gilrs (SDL)" : "XInput";
+                    text: bk == "wgi" ? I18n.btn-wgi : bk == "gilrs" ? I18n.btn-gilrs : I18n.btn-xinput;
                     checked: backend-name == bk;
                     clicked => { switch-backend(bk); }
                 }
@@ -952,13 +993,13 @@ export component MainWindow inherits Window {
 
             Rectangle {
                 height: 1px;
-                background: AppTheme.border-color.transparentize(60%);
+                background: Theme.border.transparentize(60%);
             }
 
             Text {
-                text: "帧率";
+                text: I18n.set-frame-rate;
                 font-size: 13px;
-                color: AppTheme.text-primary;
+                color: Theme.text;
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -970,9 +1011,9 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                text: "日志大小";
+                text: I18n.set-log-size;
                 font-size: 13px;
-                color: AppTheme.text-primary;
+                color: Theme.text;
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -984,9 +1025,9 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                text: "内死区: " + Math.round(inner-deadzone * 100) / 100;
+                text: I18n.set-inner-dz + Math.round(inner-deadzone * 100) / 100;
                 font-size: 13px;
-                color: AppTheme.text-primary;
+                color: Theme.text;
             }
             Slider {
                 minimum: 0.0;
@@ -999,9 +1040,9 @@ export component MainWindow inherits Window {
             }
 
             Text {
-                text: "外死区: " + Math.round(outer-deadzone * 100) / 100;
+                text: I18n.set-outer-dz + Math.round(outer-deadzone * 100) / 100;
                 font-size: 13px;
-                color: AppTheme.text-primary;
+                color: Theme.text;
             }
             Slider {
                 minimum: 0.5;
@@ -1014,9 +1055,42 @@ export component MainWindow inherits Window {
             }
 
             CheckBox {
-                text: "记录日志";
+                text: I18n.set-record;
                 checked: record-log;
                 toggled => { record-log = self.checked; toggle-record-log(self.checked); }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border.transparentize(60%);
+            }
+
+            Text {
+                text: I18n.set-theme;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for th in ["dark", "light"]: Button {
+                    text: th == "dark" ? I18n.theme-dark : I18n.theme-light;
+                    checked: theme-is-dark == (th == "dark");
+                    clicked => { set-theme(th); }
+                }
+            }
+
+            Text {
+                text: I18n.set-language;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for lg in ["zh", "en"]: Button {
+                    text: lg == "zh" ? I18n.lang-zh : I18n.lang-en;
+                    checked: language == lg;
+                    clicked => { language = lg; set-language(lg); }
+                }
             }
             }
         }

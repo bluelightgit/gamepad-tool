@@ -5,6 +5,7 @@
 
 use crate::gamepad::{DeviceEntry, GamepadManager};
 use crate::core::AppConfig;
+use crate::types::GamepadHistoryPoint;
 use anyhow::Result;
 use log::{info, warn};
 use slint::{Model, SharedString};
@@ -158,10 +159,15 @@ impl UiState {
     /// 同步震动能力到 UI（活跃设备；无设备/不支持时禁用滑杆）
     fn sync_vibration(&mut self, window: &MainWindow, entry: &DeviceEntry) {
         let vib = &entry.vibration;
+        let unsupported_text = if self.config.ui.language != "en" {
+            "当前设备/后端不支持震动"
+        } else {
+            "Vibration not supported by device/backend"
+        };
         window.set_vibration_cap_text(SharedString::from(if vib.supported {
             vib.description
         } else {
-            "当前设备/后端不支持震动"
+            unsupported_text
         }));
         // 无设备或能力不足时自动归零（防残留震动）
         if !vib.supported && (self.vib_left > 0.0 || self.vib_right > 0.0 || self.vib_trigger > 0.0) {
@@ -186,7 +192,6 @@ impl UiState {
     ///
     /// 记录日志关闭时轨迹/统计由 analyzer 冻结（不再变化但保留显示）；
     /// 实时状态（摇杆/按钮）始终更新。
-    /// 更新活跃设备的实时数据（摇杆/按钮/轨迹/统计）
     fn update_active_device(window: &MainWindow, entry: &DeviceEntry, fps: f32) {
     let s = &entry.snapshot;
 
@@ -216,10 +221,14 @@ impl UiState {
         buttons.set_row_data(i, updated);
     }
 
-    // 轨迹（全量重建，200 点 × 16ms 开销可忽略；记录关闭时 analyzer 冻结不再增长）
+    // 轨迹：先按"越老越稀疏"采样（最多 MAX_TRAIL_DOTS 个点），
+    // 再 push 进模型。采样索引按 sqrt 分布：老点（小索引）采样间隔大、
+    // 新点密，长轨迹仍能环绕一周看出真实画圆形状。
+    const MAX_TRAIL_DOTS: usize = 150;
+    let sampled = sparse_sample(&entry.history, MAX_TRAIL_DOTS);
     let left = slint::VecModel::<HistoryPoint>::default();
     let right = slint::VecModel::<HistoryPoint>::default();
-    for p in &entry.history {
+    for p in &sampled {
         left.push(HistoryPoint {
             x: p.position.0,
             y: p.position.1,
@@ -355,6 +364,13 @@ impl MainWindowController {
                     .set_backend_name(SharedString::from(manager.backend_name()));
             }
         }
+
+        // 主题与语言（从 config 读入）
+        apply_theme(&self.window, state.config.ui.theme != "light");
+        apply_i18n(&self.window, &state.config.ui.language);
+        self.window.set_theme_is_dark(state.config.ui.theme != "light");
+        self.window
+            .set_language(SharedString::from(state.config.ui.language.clone()));
 
         // 设置值从 config 同步（持久化生效）
         self.window
@@ -533,6 +549,40 @@ impl MainWindowController {
                 }
             }
         });
+
+        // 主题切换（持久化 + 立即生效）
+        self.window.on_set_theme({
+            let state = state.clone();
+            let window = self.window.as_weak();
+            move |theme: SharedString| {
+                let dark = theme != "light";
+                if let Some(w) = window.upgrade() {
+                    w.set_theme_is_dark(dark);
+                    apply_theme(&w, dark);
+                }
+                let mut s = state.borrow_mut();
+                s.config.ui.theme = if dark { "dark" } else { "light" }.to_string();
+                s.persist();
+                info!("主题切换: {}", s.config.ui.theme);
+            }
+        });
+
+        // 语言切换（持久化 + 立即生效）
+        self.window.on_set_language({
+            let state = state.clone();
+            let window = self.window.as_weak();
+            move |lang: SharedString| {
+                let lang = if lang == "en" { "en" } else { "zh" }.to_string();
+                if let Some(w) = window.upgrade() {
+                    w.set_language(SharedString::from(lang.clone()));
+                    apply_i18n(&w, &lang);
+                }
+                let mut s = state.borrow_mut();
+                s.config.ui.language = lang;
+                s.persist();
+                info!("语言切换: {}", s.config.ui.language);
+            }
+        });
     }
 
     /// 主循环：运行 Slint 事件循环
@@ -575,3 +625,124 @@ impl Default for MainWindowController {
             .expect("无法创建默认窗口")
     }
 }
+/// 应用主题色（暗/亮两套）
+fn apply_theme(window: &MainWindow, dark: bool) {
+    // (primary, success, warning, danger, background, surface, surface2, text, text2, border)
+    let c = if dark {
+        (
+            slint::Color::from_rgb_u8(0x25, 0x63, 0xeb),
+            slint::Color::from_rgb_u8(0x10, 0xb9, 0x81),
+            slint::Color::from_rgb_u8(0xf5, 0x9e, 0x0b),
+            slint::Color::from_rgb_u8(0xef, 0x44, 0x44),
+            slint::Color::from_rgb_u8(0x1e, 0x1e, 0x1e),
+            slint::Color::from_rgb_u8(0x2d, 0x2d, 0x2d),
+            slint::Color::from_rgb_u8(0x3d, 0x3d, 0x3d),
+            slint::Color::from_rgb_u8(0xff, 0xff, 0xff),
+            slint::Color::from_rgb_u8(0x94, 0xa3, 0xb8),
+            slint::Color::from_rgb_u8(0x55, 0x55, 0x55),
+        )
+    } else {
+        (
+            slint::Color::from_rgb_u8(0x25, 0x63, 0xeb),
+            slint::Color::from_rgb_u8(0x05, 0x96, 0x69),
+            slint::Color::from_rgb_u8(0xd9, 0x77, 0x06),
+            slint::Color::from_rgb_u8(0xdc, 0x26, 0x26),
+            slint::Color::from_rgb_u8(0xf1, 0xf3, 0xf6),
+            slint::Color::from_rgb_u8(0xff, 0xff, 0xff),
+            slint::Color::from_rgb_u8(0xe8, 0xec, 0xf2),
+            slint::Color::from_rgb_u8(0x1f, 0x29, 0x37),
+            slint::Color::from_rgb_u8(0x6b, 0x72, 0x80),
+            slint::Color::from_rgb_u8(0xcb, 0xd5, 0xe1),
+        )
+    };
+    let theme = window.global::<Theme>();
+    theme.set_is_dark(dark);
+    theme.set_primary(c.0);
+    theme.set_success(c.1);
+    theme.set_warning(c.2);
+    theme.set_danger(c.3);
+    theme.set_background(c.4);
+    theme.set_surface(c.5);
+    theme.set_surface2(c.6);
+    theme.set_text(c.7);
+    theme.set_text2(c.8);
+    theme.set_border(c.9);
+}
+
+/// 轨迹稀疏采样：越老的点越稀疏（sqrt 分布索引），保证长轨迹环绕一周仍可见轮廓
+///
+/// 返回最多 max_dots 个点：新点（大索引）全保留密度高，老点按比例抽稀。
+fn sparse_sample(points: &[GamepadHistoryPoint], max_dots: usize) -> Vec<GamepadHistoryPoint> {
+    let n = points.len();
+    if n <= max_dots {
+        return points.to_vec();
+    }
+    let m = max_dots;
+    let mut out = Vec::with_capacity(m);
+    for j in 0..m {
+        let i = (((n - 1) as f64) * ((j as f64) / ((m - 1) as f64)).sqrt()).round() as usize;
+        if out.last().map(|p: &GamepadHistoryPoint| p.position) != Some(points[i].position) {
+            out.push(points[i].clone());
+        }
+    }
+    out
+}
+
+/// 应用界面语言（中/英两套文案）
+fn apply_i18n(window: &MainWindow, lang: &str) {
+    let i18n = window.global::<I18n>();
+    let zh = lang != "en";
+    let t = |a: &str, b: &str| -> SharedString { if zh { a.into() } else { b.into() } };
+    i18n.set_app_title(t("🎮 Gamepad Tool", "🎮 Gamepad Tool"));
+    i18n.set_init_banner(t("正在初始化手柄系统...", "Initializing gamepad system..."));
+    i18n.set_no_gamepad_banner(t(
+        "未检测到手柄 - 请连接手柄，或检查输入后端",
+        "No gamepad detected - connect one or check the input backend",
+    ));
+    i18n.set_gamepad_id(t("手柄", "Pad"));
+    i18n.set_wireless(t("📶 无线", "📶 Wireless"));
+    i18n.set_wired(t("🔌 有线", "🔌 Wired"));
+    i18n.set_vib_title(t("🎮 震动测试: ", "🎮 Vibration: "));
+    i18n.set_vib_unsupported(t(
+        "当前设备/后端不支持震动",
+        "Vibration not supported by device/backend",
+    ));
+    i18n.set_vib_left(t("左马达", "Left Motor"));
+    i18n.set_vib_right(t("右马达", "Right Motor"));
+    i18n.set_vib_trigger(t("扳机马达", "Trigger Motors"));
+    i18n.set_vib_test(t("⚡ 测试 1 秒", "⚡ Test 1s"));
+    i18n.set_vib_stop(t("■ 停止", "■ Stop"));
+    i18n.set_stat_rate_avg(t("轮询率 (Avg)", "Poll Rate (Avg)"));
+    i18n.set_stat_rate_min(t("轮询率 (Min)", "Poll Rate (Min)"));
+    i18n.set_stat_rate_max(t("轮询率 (Max)", "Poll Rate (Max)"));
+    i18n.set_stat_interval(t("平均间隔", "Avg Interval"));
+    i18n.set_stat_circle_l(t("圆度误差 L", "Circle Error L"));
+    i18n.set_stat_circle_r(t("圆度误差 R", "Circle Error R"));
+    i18n.set_stat_data_rate(t("数据率", "Data Rate"));
+    i18n.set_stat_coverage(t("覆盖 L/R", "Coverage L/R"));
+    i18n.set_stat_drop(t("丢帧率", "Drop Rate"));
+    i18n.set_stat_samples_l(t("圆度样本 L", "Circle Samples L"));
+    i18n.set_stat_samples_r(t("圆度样本 R", "Circle Samples R"));
+    i18n.set_clear_history(t("🗑 清空历史", "🗑 Clear History"));
+    i18n.set_record_on(t("● 记录中", "● Recording"));
+    i18n.set_record_off(t("○ 暂停记录", "○ Paused"));
+    i18n.set_set_backend(t(
+        "输入后端（切换后自动重启采集）",
+        "Input backend (restarts collector)",
+    ));
+    i18n.set_set_frame_rate(t("帧率", "Frame Rate"));
+    i18n.set_set_log_size(t("日志大小", "Log Size"));
+    i18n.set_set_inner_dz(t("内死区: ", "Inner Deadzone: "));
+    i18n.set_set_outer_dz(t("外死区: ", "Outer Deadzone: "));
+    i18n.set_set_record(t("记录日志", "Record Log"));
+    i18n.set_set_language(t("语言 / Language", "语言 / Language"));
+    i18n.set_set_theme(t("主题 / Theme", "主题 / Theme"));
+    i18n.set_theme_dark(t("🌙 暗色", "🌙 Dark"));
+    i18n.set_theme_light(t("☀ 亮色", "☀ Light"));
+    i18n.set_lang_zh(t("中文", "中文"));
+    i18n.set_lang_en(t("English", "English"));
+    i18n.set_btn_wgi(t("WGI 直连", "WGI Direct"));
+    i18n.set_btn_gilrs(t("gilrs (SDL)", "gilrs (SDL)"));
+    i18n.set_btn_xinput(t("XInput", "XInput"));
+}
+

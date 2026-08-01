@@ -1,6 +1,6 @@
 [window]
-width = 800
-height = 600
+width = 1000
+height = 950
 min_width = 600
 min_height = 500
 resizable = true
@@ -22,7 +22,8 @@ history_update_throttle_ms = 16
 memory_limit_mb = 100
 
 [ui]
-theme = "default"
+theme = "dark"
+language = "zh"
 show_fps_counter = true
 show_memory_usage = false
 enable_animations = true

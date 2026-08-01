@@ -68,7 +68,10 @@ pub struct PerformanceConfig {
 /// UI配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiConfig {
+    /// 主题："dark" / "light"
     pub theme: String,
+    /// 界面语言："zh" / "en"
+    pub language: String,
     pub show_fps_counter: bool,
     pub show_memory_usage: bool,
     pub enable_animations: bool,
@@ -103,7 +106,8 @@ impl Default for AppConfig {
                 memory_limit_mb: 100,
             },
             ui: UiConfig {
-                theme: "default".to_string(),
+                theme: "dark".to_string(),
+                language: "zh".to_string(),
                 show_fps_counter: true,
                 show_memory_usage: false,
                 enable_animations: true,
