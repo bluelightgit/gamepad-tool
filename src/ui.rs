@@ -216,6 +216,7 @@ impl UiState {
         let device_changed = self.active_device_id != Some(device_id);
         if device_changed {
             self.active_device_id = Some(device_id);
+            window.set_active_gamepad_id(device_id as i32);
             self.last_packet_count = None;
             self.last_history_revision = None;
         }
@@ -312,14 +313,17 @@ impl MainWindowController {
         let window =
             MainWindow::new().map_err(|e| anyhow::anyhow!("无法创建 Slint 窗口: {:?}", e))?;
 
-        // 显式设置窗口尺寸：期望逻辑尺寸 × scale factor 转物理像素
-        //（slint/winit 在部分 DPI 环境下 physical 换算不可靠，实测窗口会被缩小一半）
+        // Slint 的窗口尺寸使用逻辑像素；由 winit 按显示器缩放比例转换为物理像素。
         let scale = window.window().scale_factor();
         info!("窗口 scale factor: {scale}");
-        window.window().set_size(slint::PhysicalSize::new(
-            (width.max(600)).min(7680),
-            (height.max(500)).min(4320),
+        window.window().set_size(slint::LogicalSize::new(
+            width.clamp(760, 3840) as f32,
+            height.clamp(620, 2160) as f32,
         ));
+        // 避免 Windows 在高缩放显示器上沿用过低的级联窗口坐标，导致底部落到工作区外。
+        window
+            .window()
+            .set_position(slint::LogicalPosition::new(32.0, 24.0));
 
         Ok(Self {
             window,
@@ -397,6 +401,7 @@ impl MainWindowController {
             if let Ok(manager) = m.read() {
                 self.window
                     .set_backend_name(SharedString::from(manager.backend_name()));
+                self.window.set_record_log(manager.record_log());
             }
         }
 
@@ -495,7 +500,12 @@ impl MainWindowController {
             move |size| {
                 info!("设置日志大小: {}", size);
                 let mut s = state.borrow_mut();
-                s.config.gamepad.history_size = size as usize;
+                s.config.gamepad.history_size = (size as usize).clamp(100, 8000);
+                if let Some(m) = &s.manager {
+                    if let Ok(gm) = m.read() {
+                        gm.set_history_size(s.config.gamepad.history_size);
+                    }
+                }
                 s.persist();
             }
         });
@@ -675,7 +685,7 @@ fn apply_theme(window: &MainWindow, dark: bool) {
             slint::Color::from_rgb_u8(0x2d, 0x2d, 0x2d),
             slint::Color::from_rgb_u8(0x3d, 0x3d, 0x3d),
             slint::Color::from_rgb_u8(0xff, 0xff, 0xff),
-            slint::Color::from_rgb_u8(0x94, 0xa3, 0xb8),
+            slint::Color::from_rgb_u8(0xb3, 0xc0, 0xd2),
             slint::Color::from_rgb_u8(0x55, 0x55, 0x55),
         )
     } else {
@@ -688,7 +698,7 @@ fn apply_theme(window: &MainWindow, dark: bool) {
             slint::Color::from_rgb_u8(0xff, 0xff, 0xff),
             slint::Color::from_rgb_u8(0xe8, 0xec, 0xf2),
             slint::Color::from_rgb_u8(0x1f, 0x29, 0x37),
-            slint::Color::from_rgb_u8(0x6b, 0x72, 0x80),
+            slint::Color::from_rgb_u8(0x52, 0x5d, 0x6d),
             slint::Color::from_rgb_u8(0xcb, 0xd5, 0xe1),
         )
     };

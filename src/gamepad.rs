@@ -24,7 +24,7 @@ use crate::types::{
 use anyhow::{Context, Result};
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -35,8 +35,8 @@ const PUBLISH_INTERVAL: Duration = Duration::from_millis(4);
 const HISTORY_PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
 /// 统计卡无需按采集频率刷新。
 const STATS_PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
-/// 每个设备保留的轨迹点数（UI 用）
-const HISTORY_CAP: usize = 4000; // 更长的历史窗口（UI 侧按"越老越稀疏"采样显示）
+/// 每侧摇杆默认保留的轨迹点数（可由设置动态调整）
+const DEFAULT_HISTORY_CAP: usize = 2000;
 /// 方向扇区数
 const DIRECTION_SECTORS: usize = 8;
 
@@ -84,6 +84,7 @@ pub struct GamepadManager {
     backend_name: &'static str,
     /// 记录日志开关（采集线程共享；关闭后停止轨迹/统计记录）
     record_log: Arc<AtomicBool>,
+    history_cap: Arc<AtomicUsize>,
     /// 创建后端时是否启用虚拟调试手柄
     debug_virtual: bool,
     /// 震动指令（UI 写入，采集线程应用到后端）
@@ -106,6 +107,7 @@ impl GamepadManager {
             clear_pending: Arc::new(AtomicBool::new(false)),
             backend_name,
             record_log: Arc::new(AtomicBool::new(true)),
+            history_cap: Arc::new(AtomicUsize::new(DEFAULT_HISTORY_CAP)),
             debug_virtual,
             vibration_cmd: Arc::new(RwLock::new([0.0; 4])),
             vibration_revision: Arc::new(AtomicU32::new(0)),
@@ -130,6 +132,7 @@ impl GamepadManager {
         let clear_requests = self.clear_requests.clone();
         let clear_pending = self.clear_pending.clone();
         let record_log = self.record_log.clone();
+        let history_cap = self.history_cap.clone();
         let vibration_cmd = self.vibration_cmd.clone();
         let vibration_revision = self.vibration_revision.clone();
 
@@ -146,6 +149,7 @@ impl GamepadManager {
                     let mut last_rate_update = Instant::now();
                     let mut last_vibration_revision: Option<u32> = None;
                     let mut last_recording = record_log.load(Ordering::Relaxed);
+                    let mut last_history_cap = history_cap.load(Ordering::Relaxed);
                     let mut events: Vec<BackendEvent> = Vec::with_capacity(16);
                     let mut next_poll = Instant::now();
 
@@ -181,7 +185,7 @@ impl GamepadManager {
                                     let vib = backend.vibration_capability(desc.id);
                                     debug!("设备 {} 震动能力: {}", desc.name, vib.description);
                                     let mut analyzer = GamepadAnalyzer::new(
-                                        HISTORY_CAP,
+                                        last_history_cap,
                                         DIRECTION_SECTORS,
                                         backend.report_rate_hz(),
                                     );
@@ -221,6 +225,14 @@ impl GamepadManager {
                                     }
                                 }
                             }
+                        }
+
+                        let requested_history_cap = history_cap.load(Ordering::Relaxed);
+                        if requested_history_cap != last_history_cap {
+                            for analyzer in analyzers.values_mut() {
+                                analyzer.set_history_cap(requested_history_cap);
+                            }
+                            last_history_cap = requested_history_cap;
                         }
 
                         // 记录日志开关同步：关闭时停止轨迹/统计记录（数据保留，冻结显示）
@@ -367,6 +379,11 @@ impl GamepadManager {
     /// 当前记录状态
     pub fn record_log(&self) -> bool {
         self.record_log.load(Ordering::Relaxed)
+    }
+
+    /// 设置每侧摇杆的历史点上限（100-8000），当前设备会在采集线程中同步调整。
+    pub fn set_history_size(&self, size: usize) {
+        self.history_cap.store(size.clamp(100, 8000), Ordering::Relaxed);
     }
 
     /// 设置活跃设备的震动（值 0.0-1.0：左/右/左扳机/右扳机）

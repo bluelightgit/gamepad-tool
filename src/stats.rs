@@ -409,6 +409,7 @@ pub struct GamepadAnalyzer {
 
 impl GamepadAnalyzer {
     pub fn new(history_cap: usize, sectors: usize, expected_hz: Option<f64>) -> Self {
+        let history_cap = history_cap.clamp(1, 8000);
         Self {
             snapshot: InputSnapshot::default(),
             intervals: PollingStats::default(),
@@ -416,7 +417,7 @@ impl GamepadAnalyzer {
             right_radius: RadiusStats::new(RADIUS_SECTORS),
             left_history: VecDeque::with_capacity(history_cap.min(500)),
             right_history: VecDeque::with_capacity(history_cap.min(500)),
-            history_cap: history_cap.min(500),
+            history_cap,
             history_revision: 0,
             last_event_time: None,
             expected_hz,
@@ -427,6 +428,22 @@ impl GamepadAnalyzer {
             recording: true,
             frozen_stats: None,
         }
+    }
+
+    /// 调整每侧摇杆的历史上限；缩小时立即丢弃最旧数据。
+    pub fn set_history_cap(&mut self, history_cap: usize) {
+        let history_cap = history_cap.clamp(1, 8000);
+        if self.history_cap == history_cap {
+            return;
+        }
+        self.history_cap = history_cap;
+        while self.left_history.len() > history_cap {
+            self.left_history.pop_front();
+        }
+        while self.right_history.len() > history_cap {
+            self.right_history.pop_front();
+        }
+        self.history_revision = self.history_revision.wrapping_add(1);
     }
 
     /// 处理一个后端事件（now 为本批事件的统一到达时刻）
@@ -932,5 +949,26 @@ mod tests {
 
         analyzer.reset();
         assert_eq!(analyzer.history_revision(), 2);
+    }
+
+    #[test]
+    fn analyzer_history_cap_can_grow_and_shrink() {
+        let mut analyzer = GamepadAnalyzer::new(600, 8, None);
+        let now = Instant::now();
+        for i in 0..550 {
+            analyzer.on_event(
+                &BackendEvent::AxisChanged {
+                    device: 0,
+                    axis: Axis::LeftX,
+                    value: i as f32 / 550.0,
+                },
+                now + std::time::Duration::from_micros(i),
+            );
+        }
+        assert_eq!(analyzer.left_history.len(), 550);
+
+        analyzer.set_history_cap(100);
+        assert_eq!(analyzer.left_history.len(), 100);
+        assert_eq!(analyzer.history_revision(), 551);
     }
 }

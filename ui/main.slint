@@ -2,8 +2,6 @@
 // 仿照原 Tauri 前端（RefactoredGamepadTestPage.vue）的布局与交互：
 // 手柄卡片行 / 摇杆可视化(轨迹+死区) / 16 按钮网格 / 6 项性能统计 / 设置面板
 
-import { Button } from "std-widgets.slint";
-
 // ---------- 数据结构 ----------
 
 export struct ButtonStateData {
@@ -190,13 +188,16 @@ component StatusBanner inherits Rectangle {
     in property <color> status-color: Theme.surface2;
     in property <color> status-text-color: white;
 
-    height: 36px;
+    min-height: 40px;
     border-radius: 8px;
     background: status-color;
 
     Text {
+        x: 12px;
+        width: parent.width - 24px;
         text: status-text;
-        font-size: 13px;
+        font-size: 14px;
+        wrap: word-wrap;
         color: status-text-color;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -264,11 +265,11 @@ component JoystickVisualizer inherits Rectangle {
 
         // 外死区圈（上限）
         Rectangle {
-            x: parent.width / 2 - parent.width * outer-deadzone / 2;
-            y: parent.height / 2 - parent.height * outer-deadzone / 2;
-            width: parent.width * outer-deadzone;
-            height: parent.height * outer-deadzone;
-            border-radius: parent.width * outer-deadzone / 2;
+            x: parent.width / 2 - parent.width * Math.min(outer-deadzone, 1.0) / 2;
+            y: parent.height / 2 - parent.height * Math.min(outer-deadzone, 1.0) / 2;
+            width: parent.width * Math.min(outer-deadzone, 1.0);
+            height: parent.height * Math.min(outer-deadzone, 1.0);
+            border-radius: parent.width * Math.min(outer-deadzone, 1.0) / 2;
             border-width: 1px;
             border-color: Theme.danger.transparentize(60%);
         }
@@ -314,15 +315,16 @@ component JoystickVisualizer inherits Rectangle {
         width: parent.width;
         height: 22px;
         alignment: center;
+        spacing: 18px;
 
         Text {
             text: "X: " + Math.round(position.x * 1000) / 1000;
-            font-size: 11px;
+            font-size: 12px;
             color: Theme.text2;
         }
         Text {
             text: "Y: " + Math.round(position.y * 1000) / 1000;
-            font-size: 11px;
+            font-size: 12px;
             color: Theme.text2;
         }
     }
@@ -346,7 +348,7 @@ component StatCard inherits Rectangle {
 
         Text {
             text: label;
-            font-size: 10px;
+            font-size: 11px;
             color: Theme.text2;
             horizontal-alignment: center;
         }
@@ -373,14 +375,14 @@ component SegButton {
     in property <image> icon: @image-url("");
     callback clicked;
     Rectangle {
-        background: root.checked ? Theme.primary : Theme.surface2;
+        background: root.checked ? Theme.primary : touch.has-hover ? Theme.border : Theme.surface2;
         border-radius: 6px;
         border-width: 1px;
         border-color: root.checked ? Theme.primary : Theme.border;
-        height: 30px;
+        height: 36px;
         horizontal-stretch: 1;
 
-        TouchArea {
+        touch := TouchArea {
             clicked => { root.clicked(); }
 
             HorizontalLayout {
@@ -410,7 +412,7 @@ component ThemeSlider {
     in property <float> maximum: 1.0;
     in-out property <float> value: 0.0;
     callback changed(float);
-    height: 24px;
+    height: 32px;
     horizontal-stretch: 1;
 
     TouchArea {
@@ -432,11 +434,11 @@ component ThemeSlider {
         }
         // 拇指
         Rectangle {
-            x: parent.width * ((root.value - root.minimum) / (root.maximum - root.minimum)) - 8px;
-            y: (parent.height - 16px) / 2;
-            width: 16px;
-            height: 16px;
-            border-radius: 8px;
+            x: (parent.width - 18px) * ((root.value - root.minimum) / (root.maximum - root.minimum));
+            y: (parent.height - 18px) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
             background: Theme.surface;
             border-width: 2px;
             border-color: Theme.primary;
@@ -462,7 +464,7 @@ component ThemeCheckBox {
     in property <string> label: "";
     in-out property <bool> checked: false;
     callback toggled(bool);
-    height: 24px;
+    height: 32px;
 
     TouchArea {
         clicked => { root.checked = !root.checked; root.toggled(root.checked); }
@@ -498,11 +500,11 @@ component ThemeCheckBox {
 export component MainWindow inherits Window {
     title: I18n.app-title;
     icon: Icons.app-icon;
-    preferred-width: 1000px;
-    preferred-height: 840px;
+    preferred-width: 980px;
+    preferred-height: 720px;
     // 窗口最小尺寸：防止 slint 把窗口 shrink 到内容宽度（内容比窗口窄时窗口会被锁在内容宽）
-    min-width: 880px;
-    min-height: 760px;
+    min-width: 760px;
+    min-height: 620px;
     // std-widgets（Button/Slider/CheckBox）跟随自绘主题的明暗（Rust 侧 Palette.color-scheme）
     background: Theme.background;
 
@@ -605,7 +607,7 @@ export component MainWindow inherits Window {
 
                 Text {
                     text: backend-name;
-                    font-size: 11px;
+                    font-size: 12px;
                     color: white.transparentize(25%);
                     vertical-alignment: center;
                 }
@@ -616,12 +618,6 @@ export component MainWindow inherits Window {
                     text: "FPS " + Math.round(performance.fps);
                     font-size: 13px;
                     font-weight: 600;
-                    color: white;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: Math.round(performance.memory-mb * 10) / 10 + " MB";
-                    font-size: 13px;
                     color: white;
                     vertical-alignment: center;
                 }
@@ -702,7 +698,7 @@ export component MainWindow inherits Window {
                             preferred-width: 165px;
                             min-width: 165px;
                             max-width: 165px;
-                            height: 76px;
+                            height: 82px;
                             border-radius: 7px;
                             background: gamepad.is-connected ?
                                 (active-gamepad-id == gamepad.id ? Theme.primary : Theme.surface2) :
@@ -724,7 +720,7 @@ export component MainWindow inherits Window {
                                     }
                                     Text {
                                         text: I18n.gamepad-id + " " + gamepad.id;
-                                        font-size: 12px;
+                                        font-size: 13px;
                                         font-weight: 600;
                                         color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : Theme.text;
                                     }
@@ -732,7 +728,7 @@ export component MainWindow inherits Window {
 
                                 Text {
                                     text: gamepad.name;
-                                    font-size: 10px;
+                                    font-size: 11px;
                                     color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white.transparentize(15%) : Theme.text2;
                                     overflow: elide;
                                 }
@@ -749,7 +745,7 @@ export component MainWindow inherits Window {
                                         }
                                         Text {
                                             text: gamepad.wireless ? I18n.wireless : I18n.wired;
-                                            font-size: 10px;
+                                            font-size: 11px;
                                             color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : (gamepad.wireless ? Theme.warning : Theme.text2);
                                         }
                                     }
@@ -771,7 +767,7 @@ export component MainWindow inherits Window {
                                         }
                                         Text {
                                             text: gamepad.battery-level + "%";
-                                            font-size: 9px;
+                                            font-size: 11px;
                                             color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white.transparentize(10%) : Theme.text2;
                                         }
                                         if gamepad.charging: Image {
@@ -853,7 +849,7 @@ export component MainWindow inherits Window {
                                             }
                                             Text {
                                                 text: I18n.vib-title + vibration-cap-text;
-                                                font-size: 11px;
+                                                font-size: 12px;
                                                 color: vibration-cap-text == "" ? Theme.text2 : Theme.text;
                                             }
                                         }
@@ -864,7 +860,7 @@ export component MainWindow inherits Window {
                                         width: 240px;
                                         Text {
                                             text: I18n.vib-left;
-                                            font-size: 11px;
+                                            font-size: 12px;
                                             width: 42px;
                                             color: Theme.text2;
                                             vertical-alignment: center;
@@ -880,7 +876,7 @@ export component MainWindow inherits Window {
                                         }
                                         Text {
                                             text: Math.round(vib-left-value * 100) + "%";
-                                            font-size: 10px;
+                                            font-size: 11px;
                                             width: 34px;
                                             color: Theme.text;
                                             vertical-alignment: center;
@@ -892,7 +888,7 @@ export component MainWindow inherits Window {
                                         width: 240px;
                                         Text {
                                             text: I18n.vib-right;
-                                            font-size: 11px;
+                                            font-size: 12px;
                                             width: 42px;
                                             color: Theme.text2;
                                             vertical-alignment: center;
@@ -908,7 +904,7 @@ export component MainWindow inherits Window {
                                         }
                                         Text {
                                             text: Math.round(vib-right-value * 100) + "%";
-                                            font-size: 10px;
+                                            font-size: 11px;
                                             width: 34px;
                                             color: Theme.text;
                                             vertical-alignment: center;
@@ -920,7 +916,7 @@ export component MainWindow inherits Window {
                                         width: 240px;
                                         Text {
                                             text: I18n.vib-trigger;
-                                            font-size: 11px;
+                                            font-size: 12px;
                                             width: 42px;
                                             color: Theme.text2;
                                             vertical-alignment: center;
@@ -936,7 +932,7 @@ export component MainWindow inherits Window {
                                         }
                                         Text {
                                             text: Math.round(vib-trigger-value * 100) + "%";
-                                            font-size: 10px;
+                                            font-size: 11px;
                                             width: 34px;
                                             color: Theme.text;
                                             vertical-alignment: center;
@@ -947,7 +943,7 @@ export component MainWindow inherits Window {
                                         spacing: 8px;
                                         Rectangle {
                                             width: 86px;
-                                            height: 26px;
+                                            height: 32px;
                                             border-radius: 6px;
                                             background: Theme.primary;
 
@@ -974,7 +970,7 @@ export component MainWindow inherits Window {
                                         }
                                         Rectangle {
                                             width: 60px;
-                                            height: 26px;
+                                            height: 32px;
                                             border-radius: 6px;
                                             background: Theme.danger;
 
@@ -1175,7 +1171,7 @@ export component MainWindow inherits Window {
         x: parent.width - 374px;
         y: 54px;
         width: 360px;
-        height: 660px;
+        height: Math.min(650px, parent.height - 64px);
 
         // 背景层（PopupWindow 本身透明，需要自绘背景）
         Rectangle {
@@ -1188,7 +1184,7 @@ export component MainWindow inherits Window {
 
             VerticalLayout {
                 padding: 16px;
-                spacing: 12px;
+                spacing: 10px;
 
             Rectangle {
                 height: 1px;

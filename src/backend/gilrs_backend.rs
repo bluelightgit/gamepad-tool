@@ -192,7 +192,7 @@ impl GilrsBackend {
 
 impl InputBackend for GilrsBackend {
     fn name(&self) -> &'static str {
-        "gilrs (WGI)"
+        "gilrs"
     }
 
     fn vibration_capability(&mut self, device: DeviceId) -> VibrationCapability {
@@ -380,6 +380,7 @@ fn map_axis(axis: GAxis) -> Option<Axis> {
 /// 注意 gilrs 的命名体系与直觉不同（对照 SDL 映射 / 官方 controller.svg）：
 /// - `LeftTrigger` = SDL "leftshoulder" = **LB 肩键**
 /// - `LeftTrigger2` = SDL "lefttrigger" = **LT 扳机**
+///
 /// 若按字面把 LeftTrigger 映射成 LeftTrigger，LB/RB 与 LT/RT 会整体错位（实测 bug）。
 fn map_button(button: GButton) -> Option<ButtonIdx> {
     match button {
