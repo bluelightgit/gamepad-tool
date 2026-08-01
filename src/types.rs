@@ -187,11 +187,11 @@ impl VibrationCapability {
     }
 }
 
-/// 历史数据点
+/// 历史数据点（单摇杆：左/右各自独立轨迹，互不共享容量与采样）
 #[derive(Debug, Clone)]
 pub struct GamepadHistoryPoint {
     pub timestamp: u64,
-    pub position: (f32, f32, f32, f32), // 左摇杆x, 左摇杆y, 右摇杆x, 右摇杆y
+    pub position: (f32, f32), // 该摇杆的 x, y
 }
 
 // Default trait implementations

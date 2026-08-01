@@ -2,7 +2,7 @@
 // 仿照原 Tauri 前端（RefactoredGamepadTestPage.vue）的布局与交互：
 // 手柄卡片行 / 摇杆可视化(轨迹+死区) / 16 按钮网格 / 6 项性能统计 / 设置面板
 
-import { Button, ScrollView, CheckBox, Slider } from "std-widgets.slint";
+import { Button } from "std-widgets.slint";
 
 // ---------- 数据结构 ----------
 
@@ -20,6 +20,9 @@ export struct JoystickPosition {
 export struct HistoryPoint {
     x: float,
     y: float,
+    // 固定长度 trail 的占位标记：无效点（超出有效点数）不渲染，
+    // 避免 for 循环元素增删触发 slint 布局变化（会导致最大化窗口被还原，issue #2904）
+    valid: bool,
 }
 
 export struct GamepadInfo {
@@ -64,22 +67,41 @@ export global Theme {
     in-out property <color> border: #555555;
 }
 
+// ---------- 图标（lucide svg；Rust 侧 apply_icons 按主题色生成 image） ----------
+
+export global Icons {
+    in-out property <image> gamepad;
+    in-out property <image> settings;
+    in-out property <image> trash;
+    in-out property <image> zap;
+    in-out property <image> square;
+    in-out property <image> circle-on;
+    in-out property <image> circle-off;
+    in-out property <image> wifi;
+    in-out property <image> plug;
+    in-out property <image> moon;
+    in-out property <image> sun;
+    in-out property <image> battery;
+    in-out property <image> check;
+    in-out property <image> app-icon;
+}
+
 // ---------- 界面文案（i18n；Rust 侧按语言填充） ----------
 
 export global I18n {
-    in-out property <string> app-title: "🎮 Gamepad Tool";
+    in-out property <string> app-title: "Gamepad Tool";
     in-out property <string> init-banner: "正在初始化手柄系统...";
     in-out property <string> no-gamepad-banner: "未检测到手柄 - 请连接手柄，或检查输入后端";
     in-out property <string> gamepad-id: "手柄";
-    in-out property <string> wireless: "📶 无线";
-    in-out property <string> wired: "🔌 有线";
-    in-out property <string> vib-title: "🎮 震动测试: ";
+    in-out property <string> wireless: "无线";
+    in-out property <string> wired: "有线";
+    in-out property <string> vib-title: "震动测试: ";
     in-out property <string> vib-unsupported: "当前设备/后端不支持震动";
     in-out property <string> vib-left: "左马达";
     in-out property <string> vib-right: "右马达";
     in-out property <string> vib-trigger: "扳机马达";
-    in-out property <string> vib-test: "⚡ 测试 1 秒";
-    in-out property <string> vib-stop: "■ 停止";
+    in-out property <string> vib-test: "测试 1 秒";
+    in-out property <string> vib-stop: "停止";
     in-out property <string> stat-rate-avg: "轮询率 (Avg)";
     in-out property <string> stat-rate-min: "轮询率 (Min)";
     in-out property <string> stat-rate-max: "轮询率 (Max)";
@@ -91,9 +113,9 @@ export global I18n {
     in-out property <string> stat-drop: "丢帧率";
     in-out property <string> stat-samples-l: "圆度样本 L";
     in-out property <string> stat-samples-r: "圆度样本 R";
-    in-out property <string> clear-history: "🗑 清空历史";
-    in-out property <string> record-on: "● 记录中";
-    in-out property <string> record-off: "○ 暂停记录";
+    in-out property <string> clear-history: "清空历史";
+    in-out property <string> record-on: "记录中";
+    in-out property <string> record-off: "暂停记录";
     in-out property <string> set-backend: "输入后端（切换后自动重启采集）";
     in-out property <string> set-frame-rate: "帧率";
     in-out property <string> set-log-size: "日志大小";
@@ -102,8 +124,8 @@ export global I18n {
     in-out property <string> set-record: "记录日志";
     in-out property <string> set-language: "语言 / Language";
     in-out property <string> set-theme: "主题 / Theme";
-    in-out property <string> theme-dark: "🌙 暗色";
-    in-out property <string> theme-light: "☀ 亮色";
+    in-out property <string> theme-dark: "暗色";
+    in-out property <string> theme-light: "亮色";
     in-out property <string> lang-zh: "中文";
     in-out property <string> lang-en: "English";
     in-out property <string> btn-wgi: "WGI 直连";
@@ -264,6 +286,7 @@ component JoystickVisualizer inherits Rectangle {
 
         // 历史轨迹（点带 + 尾部渐隐；Rust 侧已做"越老越稀疏"采样）
         for t[index] in trail: Rectangle {
+            visible: t.valid;
             x: parent.width / 2 + t.x * parent.width / 2 - 1.5px;
             y: parent.height / 2 - t.y * parent.height / 2 - 1.5px;
             width: 3px;
@@ -340,13 +363,147 @@ component StatCard inherits Rectangle {
 
 // ---------- 主窗口 ----------
 
+// ---- 设置面板自绘控件（std-widgets 颜色跟随系统 palette，亮色主题下白字白底看不清；
+//      自绘控件全部用 Theme 颜色，明暗主题均清晰）----
+
+// 分段按钮（后端/帧率/日志/主题/语言 选项）
+component SegButton {
+    in property <string> label: "";
+    in property <bool> checked: false;
+    in property <image> icon: @image-url("");
+    callback clicked;
+    Rectangle {
+        background: root.checked ? Theme.primary : Theme.surface2;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: root.checked ? Theme.primary : Theme.border;
+        height: 30px;
+        horizontal-stretch: 1;
+
+        TouchArea {
+            clicked => { root.clicked(); }
+
+            HorizontalLayout {
+                spacing: 5px;
+                alignment: center;
+                width: 100%;
+                height: 100%;
+
+                if root.icon.width > 0: Image {
+                    source: root.icon;
+                    width: 14px;
+                    height: 14px;
+                }
+                Text {
+                    text: root.label;
+                    font-size: 13px;
+                    color: root.checked ? white : Theme.text;
+                }
+            }
+        }
+    }
+}
+
+// 滑动条（轨道 + 填充 + 拇指，拖动与点击均可设置值）
+component ThemeSlider {
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 1.0;
+    in-out property <float> value: 0.0;
+    callback changed(float);
+    height: 24px;
+    horizontal-stretch: 1;
+
+    TouchArea {
+        // 轨道底
+        Rectangle {
+            y: (parent.height - 4px) / 2;
+            height: 4px;
+            width: 100%;
+            border-radius: 2px;
+            background: Theme.border;
+        }
+        // 已填充部分（右侧浅色看不清 → 用 primary 高亮）
+        Rectangle {
+            y: (parent.height - 4px) / 2;
+            height: 4px;
+            width: parent.width * ((root.value - root.minimum) / (root.maximum - root.minimum));
+            border-radius: 2px;
+            background: Theme.primary;
+        }
+        // 拇指
+        Rectangle {
+            x: parent.width * ((root.value - root.minimum) / (root.maximum - root.minimum)) - 8px;
+            y: (parent.height - 16px) / 2;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: Theme.surface;
+            border-width: 2px;
+            border-color: Theme.primary;
+        }
+
+        clicked => {
+            let f = Math.min(Math.max(self.mouse_x / parent.width, 0.0), 1.0);
+            root.value = root.minimum + f * (root.maximum - root.minimum);
+            root.changed(root.value);
+        }
+        moved => {
+            if self.pressed {
+                let f = Math.min(Math.max(self.mouse_x / parent.width, 0.0), 1.0);
+                root.value = root.minimum + f * (root.maximum - root.minimum);
+                root.changed(root.value);
+            }
+        }
+    }
+}
+
+// 复选（记录日志）
+component ThemeCheckBox {
+    in property <string> label: "";
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+    height: 24px;
+
+    TouchArea {
+        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
+
+        Rectangle {
+            y: (parent.height - 16px) / 2;
+            width: 16px;
+            height: 16px;
+            border-radius: 4px;
+            background: root.checked ? Theme.primary : Theme.surface2;
+            border-width: 1px;
+            border-color: root.checked ? Theme.primary : Theme.border;
+        }
+        if root.checked: Image {
+            y: (parent.height - 14px) / 2;
+            x: 1px;
+            width: 14px;
+            height: 14px;
+            source: Icons.check;
+        }
+        Text {
+            x: 22px;
+            width: parent.width - 22px;
+            height: 100%;
+            vertical-alignment: center;
+            text: root.label;
+            color: Theme.text;
+            font-size: 13px;
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: I18n.app-title;
+    icon: Icons.app-icon;
     preferred-width: 1000px;
     preferred-height: 840px;
     // 窗口最小尺寸：防止 slint 把窗口 shrink 到内容宽度（内容比窗口窄时窗口会被锁在内容宽）
     min-width: 880px;
     min-height: 760px;
+    // std-widgets（Button/Slider/CheckBox）跟随自绘主题的明暗（Rust 侧 Palette.color-scheme）
     background: Theme.background;
 
     // ---- 数据属性 ----
@@ -430,12 +587,20 @@ export component MainWindow inherits Window {
                 padding-right: 14px;
                 spacing: 10px;
 
-                Text {
-                    text: I18n.app-title;
-                    font-size: 18px;
-                    font-weight: 700;
-                    color: white;
-                    vertical-alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: center;
+                    Image {
+                        source: Icons.gamepad;
+                        width: 20px;
+                        height: 20px;
+                    }
+                    Text {
+                        text: I18n.app-title;
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: white;
+                    }
                 }
 
                 Text {
@@ -488,14 +653,12 @@ export component MainWindow inherits Window {
                     background: parent.has_hover ? Theme.text.transparentize(75%) : transparent;
                 }
 
-                Text {
-                    text: "⚙";
-                    font-size: 21px;
-                    width: 100%;
-                    height: 100%;
-                    x: 0.5px;
-                    y: 3px;
-                    color: white;
+                Image {
+                    source: Icons.settings;
+                    width: 22px;
+                    height: 22px;
+                    x: (parent.width - 22px) / 2;
+                    y: (parent.height - 22px) / 2;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -577,10 +740,18 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 6px;
 
-                                    Text {
-                                        text: gamepad.wireless ? I18n.wireless : I18n.wired;
-                                        font-size: 10px;
-                                        color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : (gamepad.wireless ? Theme.warning : Theme.text2);
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        Image {
+                                            source: gamepad.wireless ? Icons.wifi : Icons.plug;
+                                            width: 11px;
+                                            height: 11px;
+                                        }
+                                        Text {
+                                            text: gamepad.wireless ? I18n.wireless : I18n.wired;
+                                            font-size: 10px;
+                                            color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : (gamepad.wireless ? Theme.warning : Theme.text2);
+                                        }
                                     }
 
                                     if gamepad.battery-level >= 0: HorizontalLayout {
@@ -599,9 +770,14 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                         Text {
-                                            text: gamepad.battery-level + "%" + (gamepad.charging ? " 🔋" : "");
+                                            text: gamepad.battery-level + "%";
                                             font-size: 9px;
                                             color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white.transparentize(10%) : Theme.text2;
+                                        }
+                                        if gamepad.charging: Image {
+                                            source: Icons.battery;
+                                            width: 9px;
+                                            height: 9px;
                                         }
                                     }
                                 }
@@ -668,9 +844,19 @@ export component MainWindow inherits Window {
                                     spacing: 6px;
 
                                     Text {
-                                        text: I18n.vib-title + vibration-cap-text;
-                                        font-size: 11px;
-                                        color: vibration-cap-text == "" ? Theme.text2 : Theme.text;
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            Image {
+                                                source: Icons.gamepad;
+                                                width: 12px;
+                                                height: 12px;
+                                            }
+                                            Text {
+                                                text: I18n.vib-title + vibration-cap-text;
+                                                font-size: 11px;
+                                                color: vibration-cap-text == "" ? Theme.text2 : Theme.text;
+                                            }
+                                        }
                                     }
 
                                     if vib-left: HorizontalLayout {
@@ -683,8 +869,7 @@ export component MainWindow inherits Window {
                                             color: Theme.text2;
                                             vertical-alignment: center;
                                         }
-                                        Slider {
-                                            horizontal-stretch: 1;
+                                        ThemeSlider {
                                             minimum: 0.0;
                                             maximum: 1.0;
                                             value: vib-left-value;
@@ -712,8 +897,7 @@ export component MainWindow inherits Window {
                                             color: Theme.text2;
                                             vertical-alignment: center;
                                         }
-                                        Slider {
-                                            horizontal-stretch: 1;
+                                        ThemeSlider {
                                             minimum: 0.0;
                                             maximum: 1.0;
                                             value: vib-right-value;
@@ -741,8 +925,7 @@ export component MainWindow inherits Window {
                                             color: Theme.text2;
                                             vertical-alignment: center;
                                         }
-                                        Slider {
-                                            horizontal-stretch: 1;
+                                        ThemeSlider {
                                             minimum: 0.0;
                                             maximum: 1.0;
                                             value: vib-trigger-value;
@@ -768,14 +951,21 @@ export component MainWindow inherits Window {
                                             border-radius: 6px;
                                             background: Theme.primary;
 
-                                            Text {
-                                                text: I18n.vib-test;
-                                                font-size: 11px;
+                                            HorizontalLayout {
                                                 width: parent.width;
                                                 height: parent.height;
-                                                color: white;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
+                                                spacing: 4px;
+                                                alignment: center;
+                                                Image {
+                                                    source: Icons.zap;
+                                                    width: 12px;
+                                                    height: 12px;
+                                                }
+                                                Text {
+                                                    text: I18n.vib-test;
+                                                    font-size: 11px;
+                                                    color: white;
+                                                }
                                             }
 
                                             TouchArea {
@@ -788,14 +978,21 @@ export component MainWindow inherits Window {
                                             border-radius: 6px;
                                             background: Theme.danger;
 
-                                            Text {
-                                                text: I18n.vib-stop;
-                                                font-size: 11px;
+                                            HorizontalLayout {
                                                 width: parent.width;
                                                 height: parent.height;
-                                                color: white;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
+                                                spacing: 4px;
+                                                alignment: center;
+                                                Image {
+                                                    source: Icons.square;
+                                                    width: 11px;
+                                                    height: 11px;
+                                                }
+                                                Text {
+                                                    text: I18n.vib-stop;
+                                                    font-size: 11px;
+                                                    color: white;
+                                                }
                                             }
 
                                             TouchArea {
@@ -917,14 +1114,21 @@ export component MainWindow inherits Window {
                             border-radius: 8px;
                             background: Theme.surface2;
 
-                            Text {
-                                text: I18n.clear-history;
-                                font-size: 13px;
+                            HorizontalLayout {
                                 width: parent.width;
                                 height: parent.height;
-                                color: Theme.text;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                                spacing: 5px;
+                                alignment: center;
+                                Image {
+                                    source: Icons.trash;
+                                    width: 13px;
+                                    height: 13px;
+                                }
+                                Text {
+                                    text: I18n.clear-history;
+                                    font-size: 13px;
+                                    color: Theme.text;
+                                }
                             }
 
                             TouchArea {
@@ -938,14 +1142,21 @@ export component MainWindow inherits Window {
                             border-radius: 8px;
                             background: record-log ? Theme.success : Theme.surface2;
 
-                            Text {
-                                text: record-log ? I18n.record-on : I18n.record-off;
-                                font-size: 13px;
+                            HorizontalLayout {
                                 width: parent.width;
                                 height: parent.height;
-                                color: Theme.text;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                                spacing: 6px;
+                                alignment: center;
+                                Image {
+                                    source: record-log ? Icons.circle-on : Icons.circle-off;
+                                    width: 12px;
+                                    height: 12px;
+                                }
+                                Text {
+                                    text: record-log ? I18n.record-on : I18n.record-off;
+                                    font-size: 13px;
+                                    color: Theme.text;
+                                }
                             }
 
                             TouchArea {
@@ -991,8 +1202,8 @@ export component MainWindow inherits Window {
             }
             HorizontalLayout {
                 spacing: 8px;
-                for bk in ["wgi", "gilrs", "xinput"]: Button {
-                    text: bk == "wgi" ? I18n.btn-wgi : bk == "gilrs" ? I18n.btn-gilrs : I18n.btn-xinput;
+                for bk in ["wgi", "gilrs", "xinput"]: SegButton {
+                    label: bk == "wgi" ? I18n.btn-wgi : bk == "gilrs" ? I18n.btn-gilrs : I18n.btn-xinput;
                     checked: backend-name == bk;
                     clicked => { switch-backend(bk); }
                 }
@@ -1010,8 +1221,8 @@ export component MainWindow inherits Window {
             }
             HorizontalLayout {
                 spacing: 8px;
-                for fr in [30, 60, 120, 180]: Button {
-                    text: "" + fr;
+                for fr in [30, 60, 120, 180]: SegButton {
+                    label: "" + fr;
                     checked: frame-rate == fr;
                     clicked => { frame-rate = fr; set-frame-rate(fr); }
                 }
@@ -1024,8 +1235,8 @@ export component MainWindow inherits Window {
             }
             HorizontalLayout {
                 spacing: 8px;
-                for ls in [1000, 2000, 4000, 8000]: Button {
-                    text: "" + ls;
+                for ls in [1000, 2000, 4000, 8000]: SegButton {
+                    label: "" + ls;
                     checked: log-size == ls;
                     clicked => { log-size = ls; set-log-size(ls); }
                 }
@@ -1036,7 +1247,7 @@ export component MainWindow inherits Window {
                 font-size: 13px;
                 color: Theme.text;
             }
-            Slider {
+            ThemeSlider {
                 minimum: 0.0;
                 maximum: 0.5;
                 value: inner-deadzone;
@@ -1051,7 +1262,7 @@ export component MainWindow inherits Window {
                 font-size: 13px;
                 color: Theme.text;
             }
-            Slider {
+            ThemeSlider {
                 minimum: 0.5;
                 maximum: 2.0;
                 value: outer-deadzone;
@@ -1061,10 +1272,10 @@ export component MainWindow inherits Window {
                 }
             }
 
-            CheckBox {
-                text: I18n.set-record;
+            ThemeCheckBox {
+                label: I18n.set-record;
                 checked: record-log;
-                toggled => { record-log = self.checked; toggle-record-log(self.checked); }
+                toggled(v) => { record-log = v; toggle-record-log(v); }
             }
 
             Rectangle {
@@ -1079,8 +1290,9 @@ export component MainWindow inherits Window {
             }
             HorizontalLayout {
                 spacing: 8px;
-                for th in ["dark", "light"]: Button {
-                    text: th == "dark" ? I18n.theme-dark : I18n.theme-light;
+                for th in ["dark", "light"]: SegButton {
+                    label: th == "dark" ? I18n.theme-dark : I18n.theme-light;
+                    icon: th == "dark" ? Icons.moon : Icons.sun;
                     checked: theme-is-dark == (th == "dark");
                     clicked => { set-theme(th); }
                 }
@@ -1093,8 +1305,8 @@ export component MainWindow inherits Window {
             }
             HorizontalLayout {
                 spacing: 8px;
-                for lg in ["zh", "en"]: Button {
-                    text: lg == "zh" ? I18n.lang-zh : I18n.lang-en;
+                for lg in ["zh", "en"]: SegButton {
+                    label: lg == "zh" ? I18n.lang-zh : I18n.lang-en;
                     checked: language == lg;
                     clicked => { language = lg; set-language(lg); }
                 }

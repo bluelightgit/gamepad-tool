@@ -238,17 +238,39 @@ impl UiState {
     // 再 push 进模型。采样索引按 sqrt 分布：老点（小索引）采样间隔大、
     // 新点密，长轨迹仍能环绕一周看出真实画圆形状。
     const MAX_TRAIL_DOTS: usize = 150;
-    let sampled = sparse_sample(&entry.history, MAX_TRAIL_DOTS);
-    let left = slint::VecModel::<HistoryPoint>::default();
-    let right = slint::VecModel::<HistoryPoint>::default();
-    for p in &sampled {
+    // 左右摇杆独立轨迹（Bug 修复：共享队列时对方事件产生重复点，dedup 后每边有效点减少）
+    let sampled_l = sparse_sample(&entry.left_history, MAX_TRAIL_DOTS);
+    let sampled_r = sparse_sample(&entry.right_history, MAX_TRAIL_DOTS);
+    // 固定长度模型：有效点 + 无效占位，for 循环元素数量恒定，
+    // 避免模型长度变化触发 slint 布局变化（会把最大化窗口还原成小窗，issue #2904）
+    let mut left = slint::VecModel::<HistoryPoint>::default();
+    let mut right = slint::VecModel::<HistoryPoint>::default();
+    for p in &sampled_l {
         left.push(HistoryPoint {
             x: p.position.0,
             y: p.position.1,
+            valid: true,
         });
+    }
+    for p in &sampled_r {
         right.push(HistoryPoint {
-            x: p.position.2,
-            y: p.position.3,
+            x: p.position.0,
+            y: p.position.1,
+            valid: true,
+        });
+    }
+    while left.row_count() < MAX_TRAIL_DOTS {
+        left.push(HistoryPoint {
+            x: 0.0,
+            y: 0.0,
+            valid: false,
+        });
+    }
+    while right.row_count() < MAX_TRAIL_DOTS {
+        right.push(HistoryPoint {
+            x: 0.0,
+            y: 0.0,
+            valid: false,
         });
     }
     window.set_left_trail(Rc::new(left).into());
@@ -680,6 +702,8 @@ fn apply_theme(window: &MainWindow, dark: bool) {
     };
     let theme = window.global::<Theme>();
     theme.set_is_dark(dark);
+    // 设置面板控件已全部自绘（SegButton/ThemeSlider/ThemeCheckBox 用 Theme 颜色），
+    // 不再依赖 std-widgets palette
     theme.set_primary(c.0);
     theme.set_success(c.1);
     theme.set_warning(c.2);
@@ -690,6 +714,8 @@ fn apply_theme(window: &MainWindow, dark: bool) {
     theme.set_text(c.7);
     theme.set_text2(c.8);
     theme.set_border(c.9);
+    apply_icons(window, dark);
+    window.global::<Icons>().set_app_icon(app_icon_image());
 }
 
 /// 轨迹稀疏采样：越老的点越稀疏（sqrt 分布索引），保证长轨迹环绕一周仍可见轮廓
@@ -716,16 +742,16 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     let i18n = window.global::<I18n>();
     let zh = lang != "en";
     let t = |a: &str, b: &str| -> SharedString { if zh { a.into() } else { b.into() } };
-    i18n.set_app_title(t("🎮 Gamepad Tool", "🎮 Gamepad Tool"));
+    i18n.set_app_title(t("Gamepad Tool", "Gamepad Tool"));
     i18n.set_init_banner(t("正在初始化手柄系统...", "Initializing gamepad system..."));
     i18n.set_no_gamepad_banner(t(
         "未检测到手柄 - 请连接手柄，或检查输入后端",
         "No gamepad detected - connect one or check the input backend",
     ));
     i18n.set_gamepad_id(t("手柄", "Pad"));
-    i18n.set_wireless(t("📶 无线", "📶 Wireless"));
-    i18n.set_wired(t("🔌 有线", "🔌 Wired"));
-    i18n.set_vib_title(t("🎮 震动测试: ", "🎮 Vibration: "));
+    i18n.set_wireless(t("无线", "Wireless"));
+    i18n.set_wired(t("有线", "Wired"));
+    i18n.set_vib_title(t("震动测试: ", "Vibration: "));
     i18n.set_vib_unsupported(t(
         "当前设备/后端不支持震动",
         "Vibration not supported by device/backend",
@@ -733,8 +759,8 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     i18n.set_vib_left(t("左马达", "Left Motor"));
     i18n.set_vib_right(t("右马达", "Right Motor"));
     i18n.set_vib_trigger(t("扳机马达", "Trigger Motors"));
-    i18n.set_vib_test(t("⚡ 测试 1 秒", "⚡ Test 1s"));
-    i18n.set_vib_stop(t("■ 停止", "■ Stop"));
+    i18n.set_vib_test(t("测试 1 秒", "Test 1s"));
+    i18n.set_vib_stop(t("停止", "Stop"));
     i18n.set_stat_rate_avg(t("轮询率 (Avg)", "Poll Rate (Avg)"));
     i18n.set_stat_rate_min(t("轮询率 (Min)", "Poll Rate (Min)"));
     i18n.set_stat_rate_max(t("轮询率 (Max)", "Poll Rate (Max)"));
@@ -746,9 +772,9 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     i18n.set_stat_drop(t("丢帧率", "Drop Rate"));
     i18n.set_stat_samples_l(t("圆度样本 L", "Circle Samples L"));
     i18n.set_stat_samples_r(t("圆度样本 R", "Circle Samples R"));
-    i18n.set_clear_history(t("🗑 清空历史", "🗑 Clear History"));
-    i18n.set_record_on(t("● 记录中", "● Recording"));
-    i18n.set_record_off(t("○ 暂停记录", "○ Paused"));
+    i18n.set_clear_history(t("清空历史", "Clear History"));
+    i18n.set_record_on(t("记录中", "Recording"));
+    i18n.set_record_off(t("暂停记录", "Paused"));
     i18n.set_set_backend(t(
         "输入后端（切换后自动重启采集）",
         "Input backend (restarts collector)",
@@ -760,12 +786,72 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     i18n.set_set_record(t("记录日志", "Record Log"));
     i18n.set_set_language(t("语言 / Language", "语言 / Language"));
     i18n.set_set_theme(t("主题 / Theme", "主题 / Theme"));
-    i18n.set_theme_dark(t("🌙 暗色", "🌙 Dark"));
-    i18n.set_theme_light(t("☀ 亮色", "☀ Light"));
+    i18n.set_theme_dark(t("暗色", "Dark"));
+    i18n.set_theme_light(t("亮色", "Light"));
     i18n.set_lang_zh(t("中文", "中文"));
     i18n.set_lang_en(t("English", "English"));
     i18n.set_btn_wgi(t("WGI 直连", "WGI Direct"));
     i18n.set_btn_gilrs(t("gilrs (SDL)", "gilrs (SDL)"));
     i18n.set_btn_xinput(t("XInput", "XInput"));
+}
+
+const GAMEPAD_BODY: &str = r#"<line x1="6" x2="10" y1="11" y2="11" /> <line x1="8" x2="8" y1="9" y2="13" /> <line x1="15" x2="15.01" y1="12" y2="12" /> <line x1="18" x2="18.01" y1="10" y2="10" /> <path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z" />"#;
+const SETTINGS_BODY: &str = r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /> <circle cx="12" cy="12" r="3" />"#;
+const TRASH_BODY: &str = r#"<path d="M3 6h18" /> <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /> <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /> <line x1="10" x2="10" y1="11" y2="17" /> <line x1="14" x2="14" y1="11" y2="17" />"#;
+const ZAP_BODY: &str = r#"<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />"#;
+const SQUARE_BODY: &str = r#"<rect width="18" height="18" x="3" y="3" rx="2" />"#;
+const CIRCLE_BODY: &str = r#"<circle cx="12" cy="12" r="10" />"#;
+const WIFI_BODY: &str = r#"<path d="M12 20h.01" /> <path d="M2 8.82a15 15 0 0 1 20 0" /> <path d="M5 12.859a10 10 0 0 1 14 0" /> <path d="M8.5 16.429a5 5 0 0 1 7 0" />"#;
+const PLUG_BODY: &str = r#"<path d="M12 22v-5" /> <path d="M9 8V2" /> <path d="M15 8V2" /> <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />"#;
+const MOON_BODY: &str = r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />"#;
+const SUN_BODY: &str = r#"<circle cx="12" cy="12" r="4" /> <path d="M12 2v2" /> <path d="M12 20v2" /> <path d="m4.93 4.93 1.41 1.41" /> <path d="m17.66 17.66 1.41 1.41" /> <path d="M2 12h2" /> <path d="M20 12h2" /> <path d="m6.34 17.66-1.41 1.41" /> <path d="m19.07 4.93-1.41 1.41" />"#;
+const BATTERY_BODY: &str = r#"<path d="M15 7h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2" /> <path d="M6 7H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h1" /> <path d="m11 7-3 5h4l-3 5" /> <line x1="22" x2="22" y1="11" y2="13" />"#;
+const CHECK_BODY: &str = r#"<path d="M20 6 9 17l-5-5" />"#;
+
+// ---- lucide 图标（MIT 许可，lucide.dev） ----
+/// 生成 24x24 线性图标 image（描边色随主题）
+fn icon_image(body: &str, color: &str) -> slint::Image {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+        color, body
+    );
+    slint::Image::load_from_svg_data(svg.as_bytes()).unwrap_or_default()
+}
+
+/// 按主题填充所有图标（在 apply_theme 中调用；主题切换时颜色随之更新）
+fn apply_icons(window: &MainWindow, dark: bool) {
+    let icons = window.global::<Icons>();
+    let c = if dark { "#94a3b8" } else { "#6b7280" }; // text2
+    let ok = if dark { "#10b981" } else { "#059669" }; // success
+    icons.set_gamepad(icon_image(GAMEPAD_BODY, c));
+    icons.set_settings(icon_image(SETTINGS_BODY, c));
+    icons.set_trash(icon_image(TRASH_BODY, c));
+    icons.set_zap(icon_image(ZAP_BODY, c));
+    icons.set_square(icon_image(SQUARE_BODY, c));
+    icons.set_wifi(icon_image(WIFI_BODY, c));
+    icons.set_plug(icon_image(PLUG_BODY, c));
+    icons.set_moon(icon_image(MOON_BODY, c));
+    icons.set_sun(icon_image(SUN_BODY, c));
+    icons.set_battery(icon_image(BATTERY_BODY, c));
+    icons.set_check(icon_image(CHECK_BODY, c));
+    // 记录中实心圆（success 色）；暂停用描边圆
+    let filled = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="{}"/></svg>"#,
+        ok
+    );
+    icons.set_circle_on(slint::Image::load_from_svg_data(filled.as_bytes()).unwrap_or_default());
+    icons.set_circle_off(icon_image(CIRCLE_BODY, c));
+}
+
+/// 应用图标：蓝色圆角背景 + 白色手柄
+fn app_icon_image() -> slint::Image {
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+        <rect x="14" y="14" width="228" height="228" rx="52" fill="#2563eb"/>
+        <g transform="translate(32 32) scale(8)" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</g>
+        </svg>"##,
+        GAMEPAD_BODY
+    );
+    slint::Image::load_from_svg_data(svg.as_bytes()).unwrap_or_default()
 }
 

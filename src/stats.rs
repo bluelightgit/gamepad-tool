@@ -384,7 +384,9 @@ pub struct GamepadAnalyzer {
     intervals: PollingStats,
     left_radius: RadiusStats,
     right_radius: RadiusStats,
-    pub history: VecDeque<GamepadHistoryPoint>,
+    /// 左/右摇杆独立轨迹（各自满 cap 后逐出，不互相挤占）
+    pub left_history: VecDeque<GamepadHistoryPoint>,
+    pub right_history: VecDeque<GamepadHistoryPoint>,
     history_cap: usize,
     last_event_time: Option<Instant>,
     /// 期望报告率（XInput 提供；gilrs 无 → None）
@@ -407,7 +409,8 @@ impl GamepadAnalyzer {
             intervals: PollingStats::default(),
             left_radius: RadiusStats::new(RADIUS_SECTORS),
             right_radius: RadiusStats::new(RADIUS_SECTORS),
-            history: VecDeque::with_capacity(history_cap.min(500)),
+            left_history: VecDeque::with_capacity(history_cap.min(500)),
+            right_history: VecDeque::with_capacity(history_cap.min(500)),
             history_cap: history_cap.min(500),
             last_event_time: None,
             expected_hz,
@@ -445,12 +448,12 @@ impl GamepadAnalyzer {
                     Axis::LeftX | Axis::LeftY => {
                         let (x, y) = (self.snapshot.axes[0], self.snapshot.axes[1]);
                         self.left_radius.record(x, y);
-                        self.push_history(now, x, y, self.snapshot.axes[2], self.snapshot.axes[3]);
+                        self.push_left(now, x, y);
                     }
                     Axis::RightX | Axis::RightY => {
                         let (x, y) = (self.snapshot.axes[2], self.snapshot.axes[3]);
                         self.right_radius.record(x, y);
-                        self.push_history(now, self.snapshot.axes[0], self.snapshot.axes[1], x, y);
+                        self.push_right(now, x, y);
                     }
                 }
             }
@@ -508,13 +511,28 @@ impl GamepadAnalyzer {
         }
     }
 
-    fn push_history(&mut self, now: Instant, lx: f32, ly: f32, rx: f32, ry: f32) {
-        if self.history.len() >= self.history_cap {
-            self.history.pop_front();
+    fn push_left(&mut self, now: Instant, x: f32, y: f32) {
+        Self::push_side(&mut self.left_history, self.history_cap, self.window_start, now, x, y);
+    }
+
+    fn push_right(&mut self, now: Instant, x: f32, y: f32) {
+        Self::push_side(&mut self.right_history, self.history_cap, self.window_start, now, x, y);
+    }
+
+    fn push_side(
+        hist: &mut VecDeque<GamepadHistoryPoint>,
+        cap: usize,
+        window_start: Instant,
+        now: Instant,
+        x: f32,
+        y: f32,
+    ) {
+        if hist.len() >= cap {
+            hist.pop_front();
         }
-        self.history.push_back(GamepadHistoryPoint {
-            timestamp: now.duration_since(self.window_start).as_micros() as u64,
-            position: (lx, ly, rx, ry),
+        hist.push_back(GamepadHistoryPoint {
+            timestamp: now.duration_since(window_start).as_micros() as u64,
+            position: (x, y),
         });
     }
 
@@ -581,7 +599,8 @@ impl GamepadAnalyzer {
 
     /// 清空历史与统计（UI"清空历史"按钮）
     pub fn reset(&mut self) {
-        self.history.clear();
+        self.left_history.clear();
+        self.right_history.clear();
         self.left_radius.reset();
         self.right_radius.reset();
         self.intervals.clear();
@@ -794,8 +813,9 @@ mod tests {
         let (ex, ey) = (last_ang.cos() as f32, last_ang.sin() as f32);
         assert!(approx(f64::from(a.snapshot().axes[0]), f64::from(ex), 0.05));
         assert!(approx(f64::from(a.snapshot().axes[1]), f64::from(ey), 0.05));
-        // 轨迹 120 点
-        assert!(a.history.len() >= 60);
+        // 轨迹：左摇杆 120 点（右摇杆未动，独立队列不受影响）
+        assert!(a.left_history.len() >= 60);
+        assert!(a.right_history.is_empty());
     }
 
     /// 10) 时钟回拨模拟：负间隔不 panic，统计仍可用

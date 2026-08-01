@@ -8,6 +8,7 @@ license = "MIT"
 
 [build-dependencies]
 slint-build = "1.17"
+embed-resource = "2"
 
 [dependencies]
 slint = "1.17"

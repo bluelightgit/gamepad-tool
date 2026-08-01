@@ -44,7 +44,8 @@ pub struct DeviceEntry {
     pub descriptor: DeviceDescriptor,
     pub snapshot: InputSnapshot,
     pub stats: crate::stats::AnalyzerStats,
-    pub history: Vec<GamepadHistoryPoint>,
+    pub left_history: Vec<GamepadHistoryPoint>,
+    pub right_history: Vec<GamepadHistoryPoint>,
     pub connected: bool,
     /// 震动能力（Connected 时由后端查询，UI 据此显示滑杆）
     pub vibration: VibrationCapability,
@@ -178,7 +179,8 @@ impl GamepadManager {
                                             descriptor: desc.clone(),
                                             snapshot: InputSnapshot::default(),
                                             stats: Default::default(),
-                                            history: Vec::new(),
+                                            left_history: Vec::new(),
+                                            right_history: Vec::new(),
                                             connected: true,
                                             vibration: vib,
                                         },
@@ -258,7 +260,10 @@ impl GamepadManager {
                                     if let Some(analyzer) = analyzers.get_mut(id) {
                                         entry.snapshot = analyzer.snapshot().clone();
                                         entry.stats = analyzer.stats();
-                                        entry.history = analyzer.history.iter().cloned().collect();
+                                        entry.left_history =
+                                            analyzer.left_history.iter().cloned().collect();
+                                        entry.right_history =
+                                            analyzer.right_history.iter().cloned().collect();
                                     }
                                 }
                             }
