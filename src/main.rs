@@ -12,6 +12,17 @@ use log::{info, warn};
 use std::error::Error;
 use std::sync::{Arc, RwLock};
 
+/// 设置进程 DPI 感知：否则 Windows 会对窗口尺寸做 DPI 虚拟化缩放
+/// （实测 slint 报告 1000×950 但实际窗口仅 482×988），UI 内容也会变小。
+fn enable_dpi_awareness() {
+    #[cfg(windows)]
+    unsafe {
+        // 进程级 DPI 感知（SetProcessDPIAware 即可满足需求）：
+        // 让物理像素坐标直接生效，避免窗口尺寸被系统虚拟化缩放
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetProcessDPIAware();
+    }
+}
+
 use slint_gamepad_tool::backend::{create_backend, BackendKind, InputBackend};
 use slint_gamepad_tool::gamepad::GamepadManager;
 use slint_gamepad_tool::types::BackendEvent;
@@ -24,11 +35,11 @@ use slint_gamepad_tool::GamepadTool;
 #[command(about = "高性能原生游戏手柄测试工具")]
 struct Args {
     /// 启动时窗口宽度
-    #[arg(short = 'w', long, default_value_t = 1200)]
+    #[arg(short = 'w', long, default_value_t = 1000)]
     width: u32,
 
     /// 启动时窗口高度
-    #[arg(short = 't', long, default_value_t = 800)]
+    #[arg(short = 't', long, default_value_t = 950)]
     height: u32,
 
     /// 启用详细日志
@@ -49,6 +60,8 @@ struct Args {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    enable_dpi_awareness();
+
     // 初始化日志系统
     let env = Env::default().filter_or("RUST_LOG", "info");
     Builder::from_env(env).format_timestamp_millis().init();

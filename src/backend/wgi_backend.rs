@@ -26,6 +26,9 @@ use std::time::Instant;
 use windows::Gaming::Input::{
     Gamepad as WgiGamepad, GamepadButtons, GamepadReading, GamepadVibration, RawGameController,
 };
+use windows::Win32::UI::Input::XboxController::{
+    XInputGetBatteryInformation, BATTERY_DEVTYPE, XINPUT_BATTERY_INFORMATION,
+};
 
 /// 轴变化阈值（消除微抖/噪声事件风暴，约 0.5% 行程）
 const AXIS_CHANGE_THRESHOLD: f32 = 0.005;
@@ -97,6 +100,7 @@ impl WgiBackend {
         controller: &RawGameController,
         gamepad: &WgiGamepad,
         non_roamable_id: &str,
+        user_index: usize,
     ) -> Option<BackendEvent> {
         let device_id = self.next_id;
         self.next_id += 1;
@@ -114,7 +118,7 @@ impl WgiBackend {
             "WGI Gamepad"
         };
 
-        let battery = Self::read_battery(controller);
+        let battery = Self::read_battery(controller, user_index);
 
         // 初始读数填充 prev（首次不产生事件，避免开机瞬间的虚假按下）
         let reading = gamepad.GetCurrentReading().ok();
@@ -132,10 +136,8 @@ impl WgiBackend {
             .map(|r| Self::triggers_from_reading(r))
             .unwrap_or([0.0; 2]);
 
-        info!(
-            "设备接入: {} (id={}, vid={:04x}:{:04x})",
-            name, device_id, vendor, product
-        );
+        info!("WGI 设备接入: {} vid={:04x} pid={:04x} id={} wireless={} battery={:?}",
+            name, vendor, product, device_id, battery.wireless, battery.level);
 
         self.devices.push(WgiDevice {
             non_roamable_id: non_roamable_id.to_string(),
@@ -160,29 +162,54 @@ impl WgiBackend {
         }))
     }
 
-    /// 读取电池信息（BatteryReport 为可选 IReference）
-    fn read_battery(controller: &RawGameController) -> PowerInfo {
+    /// XInput 连接方式辅助判定（真机实测可靠）
+    ///
+    /// - Some(true)  = 无线（ALKALINE/NIMH 电池类型）
+    /// - Some(false) = 有线（WIRED：USB 供电）
+    /// - None        = 无法判定（无该槽位 / DISCONNECTED 蓝牙不可靠 / 其他）
+    fn xinput_wireless_hint(user_index: usize) -> Option<bool> {
+        if user_index >= 4 {
+            return None;
+        }
+        let mut info = XINPUT_BATTERY_INFORMATION::default();
+        let hr =
+            unsafe { XInputGetBatteryInformation(user_index as u32, BATTERY_DEVTYPE(0), &mut info) };
+        if hr != 0 {
+            return None; // 槽位无设备
+        }
+        match info.BatteryType.0 {
+            0x02 | 0x03 => Some(true), // ALKALINE / NIMH
+            0x01 => Some(false),       // WIRED
+            _ => None,                 // DISCONNECTED(0x00) 等：回退 WGI 判定
+        }
+    }
+
+    /// 读取电池信息（BatteryReport 为可选 IReference；user_index 用于 XInput 辅助判定）
+    ///
+    /// 连接方式判定（三轮真机修正后定稿）：
+    /// 1. 优先用 **XInputGetBatteryInformation**（真机实测对 Razer 等第三方手柄可靠）：
+    ///    ALKALINE/NIMH = 无线；WIRED = 有线；DISCONNECTED（蓝牙 Xbox 已知不可靠，
+    ///    PadForge#187）跳过。
+    /// 2. 无 XInput 信号时回退 WGI 电池状态：仅 Discharging（放电）= 无线，
+    ///    Charging/Idle/NotPresent/Unknown 一律有线。
+    /// 3. IsWireless() 返回硬件无线能力（Xbox 无线手柄插 USB 也 true），
+    ///    两次真机实测都误判有线为无线，彻底弃用。
+    fn read_battery(controller: &RawGameController, user_index: usize) -> PowerInfo {
+        let wireless = Self::xinput_wireless_hint(user_index).unwrap_or_else(|| {
+            controller
+                .TryGetBatteryReport()
+                .ok()
+                .and_then(|r| r.Status().ok())
+                .map(|s| s == windows::System::Power::BatteryStatus::Discharging)
+                .unwrap_or(false)
+        });
+
         let Ok(report) = controller.TryGetBatteryReport() else {
             return PowerInfo {
                 level: PowerLevel::Unknown,
                 is_charging: false,
-                wireless: false,
+                wireless,
             };
-        };
-        // 连接方式判定（两轮真机修正后定稿）：
-        // **只认电池状态**：Discharging（放电）= 无线手柄使用中；
-        // Charging（充电）/ Idle（有线满电）/ NotPresent（无电池）= 一律有线。
-        // 实测 IsWireless() 对 Xbox 无线手柄（硬件无线能力）无论有线/无线连接都
-        // 返回 true，会误判有线为无线，故完全弃用；
-        // 唯一例外：BatteryReport 读取失败（Unknown）时回退 IsWireless 兜底。
-        let is_wireless = controller.IsWireless().unwrap_or(false);
-        let battery_status = report.Status().unwrap_or_default();
-        let wireless = match battery_status {
-            windows::System::Power::BatteryStatus::Discharging => true,
-            windows::System::Power::BatteryStatus::NotPresent
-            | windows::System::Power::BatteryStatus::Idle
-            | windows::System::Power::BatteryStatus::Charging => false,
-            _ => is_wireless,
         };
         let design = report
             .DesignCapacityInMilliwattHours()
@@ -324,14 +351,16 @@ impl InputBackend for WgiBackend {
         let current = self.enumerate();
         let mut found_ids: Vec<String> = Vec::with_capacity(current.len());
 
-        for (controller, gamepad, non_roamable_id) in &current {
+        for (user_index, (controller, gamepad, non_roamable_id)) in current.iter().enumerate() {
             found_ids.push(non_roamable_id.clone());
             let exists = self
                 .devices
                 .iter()
                 .any(|d| d.non_roamable_id == *non_roamable_id);
             if !exists {
-                if let Some(ev) = self.register_device(controller, gamepad, non_roamable_id) {
+                if let Some(ev) =
+                    self.register_device(controller, gamepad, non_roamable_id, user_index)
+                {
                     out.push(ev);
                 }
             }

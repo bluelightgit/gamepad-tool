@@ -16,12 +16,13 @@
 | 统计模块 | ✅ src/stats.rs 增量 O(1)：轮询率（含 P50/P95/P99）、8 扇区方向、圆度误差、coverage、squareness、静止漂移、丢帧率 |
 | 单元测试 | ✅ 11 个全部通过（含 NTP 回滚、窗口滚动、分位数、方形门、记录冻结） |
 | 编译 | ✅ 0 警告（含 debug_virtual_pad feature） |
-| UI | ✅ 16 按钮带进度条、摇杆轨迹（点带渐隐）+死区内外圈、6+ 统计卡、热插拔、无手柄/错误横幅、设置面板（帧率/日志/死区/记录）；区域标题已移除；默认窗口 1000×950 |
+| UI | ✅ 16 按钮带进度条、摇杆轨迹（点带渐隐）+死区内外圈、6+ 统计卡、热插拔、无手柄/错误横幅、设置面板（帧率/日志/死区/记录）；区域标题已移除；默认窗口 1000×950（min-width 防 shrink） |
 | 摇杆自适应 | ✅ 圆形可视区 = MIN(可用宽, 可用高) 居中，窗口缩放不留空白 |
 | 轨迹稀疏化 | ✅ 历史 4000 点保留，渲染按 sqrt 分布"越老越稀疏"采样 ≤150 点，长轨迹环绕一周仍可见真实画圆形状 |
 | 主题切换 | ✅ 暗/亮两套色板（Theme global 10 色），设置面板即时切换 + 持久化到 [ui].theme |
 | i18n | ✅ 中/英（I18n global ~40 条文案），设置面板切换 + 持久化到 [ui].language；窗口标题跟随 |
-| 连接方式 | ✅ wgi 只认电池状态：Discharging=无线，Charging/Idle/NotPresent=有线（弃用 IsWireless，其按硬件能力返回导致有线误判无线） |
+| 连接方式 | ✅ wgi 判定 = XInput 电池信息辅助（Razer 等第三方实测可靠：ALKALINE/NIMH=无线，WIRED=有线，蓝牙 DISCONNECTED 跳过）+ WGI 仅 Discharging 兜底；弃用 IsWireless（硬件能力属性） |
+| 布局稳定性 | ✅ 摇杆圆 320px 固定居中（slint 1.14 绑定循环导致 min(宽,高) 求解不稳定，固定尺寸避免贴一起/溢出）；震动滑块行固定 240px（std-widgets Slider preferred 巨大会撑宽布局）；统计卡 preferred-width 88px |
 | 设置持久化 | ✅ 设置面板修改即写 config.toml（帧率/日志大小/内外死区），启动时读回；帧率调整实时生效（timer interval 随 target_fps） |
 | 记录日志 | ✅ 语义明确：暂停记录 = 轨迹/统计**冻结保留**（不再变化但不清空），实时摇杆/按钮照常；恢复后续记，开关切换断间隔链 |
 | 震动测试 | ✅ 按钮区上方震动测试区（能力随协议显示）：WGI 4 马达（左/右/扳机滑杆）、XInput 2 马达（XInputGetCapabilities 探测）、gilrs 强/弱（EffectBuilder）、测试 1 秒/停止 |

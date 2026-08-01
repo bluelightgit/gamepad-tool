@@ -278,13 +278,22 @@ pub struct MainWindowController {
 impl MainWindowController {
     /// 创建新的主窗口控制器
     pub fn new(
-        _width: u32,
-        _height: u32,
+        width: u32,
+        height: u32,
         config_path: String,
         config: AppConfig,
     ) -> Result<Self> {
         let window =
             MainWindow::new().map_err(|e| anyhow::anyhow!("无法创建 Slint 窗口: {:?}", e))?;
+
+        // 显式设置窗口尺寸：期望逻辑尺寸 × scale factor 转物理像素
+        //（slint/winit 在部分 DPI 环境下 physical 换算不可靠，实测窗口会被缩小一半）
+        let scale = window.window().scale_factor();
+        info!("窗口 scale factor: {scale}");
+        window.window().set_size(slint::PhysicalSize::new(
+            (width.max(600)).min(7680),
+            (height.max(500)).min(4320),
+        ));
 
         Ok(Self {
             window,
@@ -382,6 +391,7 @@ impl MainWindowController {
             .set_outer_deadzone(state.config.gamepad.deadzone_outer);
 
         self.window.set_is_initializing(false);
+        info!("窗口尺寸: {:?}", self.window.window().size());
         info!("UI 数据初始化完成");
     }
 
