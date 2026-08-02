@@ -271,6 +271,7 @@ impl UiState {
                 self.update_active_device(window, &entry);
             } else if self.active_device_id.take().is_some() {
                 // 仅在设备从有到无时清空，避免空闲状态持续重建/重绘。
+                self.reset_vibration_ui(window);
                 window.set_left_stick(JoystickPosition { x: 0.0, y: 0.0 });
                 window.set_right_stick(JoystickPosition { x: 0.0, y: 0.0 });
                 clear_trail_model(&self.left_trail_model);
@@ -358,6 +359,18 @@ impl UiState {
         window.set_vib_left_value(self.vib_left);
         window.set_vib_right_value(self.vib_right);
         window.set_vib_trigger_value(self.vib_trigger);
+    }
+
+    fn reset_vibration_ui(&mut self, window: &MainWindow) {
+        self.vib_left = 0.0;
+        self.vib_right = 0.0;
+        self.vib_trigger = 0.0;
+        window.set_vib_left(false);
+        window.set_vib_right(false);
+        window.set_vib_trigger(false);
+        window.set_vib_left_value(0.0);
+        window.set_vib_right_value(0.0);
+        window.set_vib_trigger_value(0.0);
     }
 
     /// 更新活跃设备的实时数据（摇杆/按钮/轨迹/统计）

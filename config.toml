@@ -22,7 +22,7 @@ history_update_throttle_ms = 16
 memory_limit_mb = 100
 
 [ui]
-theme = "dark"
+theme = "light"
 language = "en"
 show_fps_counter = true
 show_memory_usage = false

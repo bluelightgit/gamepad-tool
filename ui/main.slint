@@ -476,6 +476,7 @@ component ThemeSlider {
     in property <float> minimum: 0.0;
     in property <float> maximum: 1.0;
     in-out property <float> value: 0.0;
+    in property <bool> interactive: true;
     callback changed(float);
     height: 32px;
     horizontal-stretch: 1;
@@ -490,7 +491,7 @@ component ThemeSlider {
             height: 4px;
             width: parent.width - 18px;
             border-radius: 2px;
-            background: Theme.border;
+            background: root.interactive ? Theme.border : Theme.border.transparentize(35%);
         }
         // 已填充部分（右侧浅色看不清 → 用 primary 高亮）
         Rectangle {
@@ -499,7 +500,7 @@ component ThemeSlider {
             height: 4px;
             width: (parent.width - 18px) * parent.fraction;
             border-radius: 2px;
-            background: Theme.primary;
+            background: root.interactive ? Theme.primary : Theme.border.transparentize(25%);
         }
         // 拇指
         Rectangle {
@@ -508,11 +509,12 @@ component ThemeSlider {
             width: 18px;
             height: 18px;
             border-radius: 9px;
-            background: Theme.surface;
+            background: root.interactive ? Theme.surface : Theme.surface2;
             border-width: 2px;
-            border-color: Theme.primary;
+            border-color: root.interactive ? Theme.primary : Theme.border;
         }
 
+        enabled: root.interactive;
         clicked => {
             let f = Math.min(Math.max((self.mouse_x - 9px) / (parent.width - 18px), 0.0), 1.0);
             root.value = root.minimum + f * (root.maximum - root.minimum);
@@ -664,7 +666,7 @@ export component MainWindow inherits Window {
         spacing: 0px;
         // 顶部工具栏
         Rectangle {
-            // height: 46px;
+            height: 46px;
             horizontal-stretch: 1;
             background: Theme.primary;
             HorizontalLayout {
@@ -673,14 +675,17 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 HorizontalLayout {
                     spacing: 8px;
-                    alignment: center;
+                    height: 46px;
+                    // 标题组只占自身内容宽度，避免被布局当作可伸缩区域而居中。
+                    horizontal-stretch: 0;
+                    alignment: start;
                     Rectangle {
                         width: 28px;
                         height: 28px;
+                        y: (parent.height - self.height) / 2;
                         border-radius: 8px;
-                        background: white.transparentize(88%);
                         border-width: 2px;
-                        border-color: white.transparentize(52%);
+                        border-color: white.transparentize(12%);
 
                         Image {
                             source: Icons.gamepad;
@@ -692,10 +697,13 @@ export component MainWindow inherits Window {
                         }
                     }
                     Text {
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
                         text: I18n.app-title;
                         font-size: 18px;
                         font-weight: 700;
                         color: white;
+                        vertical-alignment: center;
                     }
                 }
 
@@ -756,12 +764,6 @@ export component MainWindow inherits Window {
             status-text: error-message;
             status-color: Theme.danger;
         }
-        if !has-gamepad && !is-initializing && !has-error: StatusBanner {
-            status-text: I18n.no-gamepad-banner;
-            status-color: Theme.warning.transparentize(70%);
-            status-text-color: Theme.text;
-        }
-
         // 不用 ScrollView：其视口不随窗口拉伸（内容宽度 = preferred），
         // 会导致摇杆区宽固定、窗口缩放无响应；直接铺满窗口宽
         VerticalLayout {
@@ -772,14 +774,37 @@ export component MainWindow inherits Window {
                 // 手柄选择卡片行
                 Card {
 
-                    HorizontalLayout {
+                    if !has-gamepad && !is-initializing && !has-error: Rectangle {
+                        height: 64px;
+                        horizontal-stretch: 1;
+                        border-radius: 7px;
+                        background: Theme.warning.transparentize(78%);
+                        border-width: 1px;
+                        border-color: Theme.warning.transparentize(42%);
+
+                        Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            text: I18n.no-gamepad-banner;
+                            font-size: 13px;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if has-gamepad: HorizontalLayout {
                         spacing: 8px;
+                        horizontal-stretch: 1;
+                        alignment: start;
 
                         for gamepad[index] in gamepads: Rectangle {
                             preferred-width: 165px;
                             min-width: 165px;
-                            max-width: 165px;
-                            height: 82px;
+                            horizontal-stretch: 0;
+                            height: 64px;
                             border-radius: 7px;
                             background: gamepad.is-connected ?
                                 (active-gamepad-id == gamepad.id ? Theme.primary : Theme.surface2) :
@@ -788,8 +813,8 @@ export component MainWindow inherits Window {
                             border-color: active-gamepad-id == gamepad.id ? Theme.primary.brighter(30%) : Theme.border;
 
                             VerticalLayout {
-                                padding: 8px;
-                                spacing: 4px;
+                                padding: 6px;
+                                spacing: 2px;
 
                                 HorizontalLayout {
                                     spacing: 6px;
@@ -951,19 +976,20 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    if vib-left: HorizontalLayout {
+                                    HorizontalLayout {
                                         spacing: 8px;
                                         width: 240px;
                                         Text {
                                             text: I18n.vib-left;
                                             font-size: 12px;
                                             width: 42px;
-                                            color: Theme.text2;
+                                            color: vib-left ? Theme.text2 : Theme.text2.transparentize(35%);
                                             vertical-alignment: center;
                                         }
                                         ThemeSlider {
                                             minimum: 0.0;
                                             maximum: 1.0;
+                                            interactive: vib-left;
                                             value: vib-left-value;
                                             changed(v) => {
                                                 vib-left-value = v;
@@ -974,24 +1000,25 @@ export component MainWindow inherits Window {
                                             text: Math.round(vib-left-value * 100) + "%";
                                             font-size: 11px;
                                             width: 34px;
-                                            color: Theme.text;
+                                            color: vib-left ? Theme.text : Theme.text2.transparentize(35%);
                                             vertical-alignment: center;
                                         }
                                     }
 
-                                    if vib-right: HorizontalLayout {
+                                    HorizontalLayout {
                                         spacing: 8px;
                                         width: 240px;
                                         Text {
                                             text: I18n.vib-right;
                                             font-size: 12px;
                                             width: 42px;
-                                            color: Theme.text2;
+                                            color: vib-right ? Theme.text2 : Theme.text2.transparentize(35%);
                                             vertical-alignment: center;
                                         }
                                         ThemeSlider {
                                             minimum: 0.0;
                                             maximum: 1.0;
+                                            interactive: vib-right;
                                             value: vib-right-value;
                                             changed(v) => {
                                                 vib-right-value = v;
@@ -1002,24 +1029,25 @@ export component MainWindow inherits Window {
                                             text: Math.round(vib-right-value * 100) + "%";
                                             font-size: 11px;
                                             width: 34px;
-                                            color: Theme.text;
+                                            color: vib-right ? Theme.text : Theme.text2.transparentize(35%);
                                             vertical-alignment: center;
                                         }
                                     }
 
-                                    if vib-trigger: HorizontalLayout {
+                                    HorizontalLayout {
                                         spacing: 8px;
                                         width: 240px;
                                         Text {
                                             text: I18n.vib-trigger;
                                             font-size: 12px;
                                             width: 42px;
-                                            color: Theme.text2;
+                                            color: vib-trigger ? Theme.text2 : Theme.text2.transparentize(35%);
                                             vertical-alignment: center;
                                         }
                                         ThemeSlider {
                                             minimum: 0.0;
                                             maximum: 1.0;
+                                            interactive: vib-trigger;
                                             value: vib-trigger-value;
                                             changed(v) => {
                                                 vib-trigger-value = v;
@@ -1030,22 +1058,22 @@ export component MainWindow inherits Window {
                                             text: Math.round(vib-trigger-value * 100) + "%";
                                             font-size: 11px;
                                             width: 34px;
-                                            color: Theme.text;
+                                            color: vib-trigger ? Theme.text : Theme.text2.transparentize(35%);
                                             vertical-alignment: center;
                                         }
                                     }
 
-                                    if vib-left || vib-right || vib-trigger: HorizontalLayout {
+                                    HorizontalLayout {
                                         spacing: 8px;
                                         Rectangle {
                                             width: 86px;
                                             height: 32px;
                                             border-radius: 6px;
-                                            background: Theme.primary;
+                                            background: vib-left || vib-right || vib-trigger ? Theme.primary : Theme.surface2;
 
                                             Image {
                                                 source: Icons.zap;
-                                                colorize: white;
+                                                colorize: vib-left || vib-right || vib-trigger ? white : Theme.text2;
                                                 x: 7px;
                                                 y: (parent.height - 12px) / 2;
                                                 width: 12px;
@@ -1056,12 +1084,13 @@ export component MainWindow inherits Window {
                                                 height: parent.height;
                                                 text: I18n.vib-test;
                                                 font-size: 11px;
-                                                color: white;
+                                                color: vib-left || vib-right || vib-trigger ? white : Theme.text2;
                                                 horizontal-alignment: center;
                                                 vertical-alignment: center;
                                             }
 
                                             TouchArea {
+                                                enabled: vib-left || vib-right || vib-trigger;
                                                 clicked => { vibration-test(); }
                                             }
                                         }
@@ -1069,11 +1098,11 @@ export component MainWindow inherits Window {
                                             width: 60px;
                                             height: 32px;
                                             border-radius: 6px;
-                                            background: Theme.danger;
+                                            background: vib-left || vib-right || vib-trigger ? Theme.danger : Theme.surface2;
 
                                             Image {
                                                 source: Icons.square;
-                                                colorize: white;
+                                                colorize: vib-left || vib-right || vib-trigger ? white : Theme.text2;
                                                 x: 7px;
                                                 y: (parent.height - 11px) / 2;
                                                 width: 11px;
@@ -1084,12 +1113,13 @@ export component MainWindow inherits Window {
                                                 height: parent.height;
                                                 text: I18n.vib-stop;
                                                 font-size: 11px;
-                                                color: white;
+                                                color: vib-left || vib-right || vib-trigger ? white : Theme.text2;
                                                 horizontal-alignment: center;
                                                 vertical-alignment: center;
                                             }
 
                                             TouchArea {
+                                                enabled: vib-left || vib-right || vib-trigger;
                                                 clicked => { vibration-stop(); }
                                             }
                                         }
