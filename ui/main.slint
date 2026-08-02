@@ -1528,7 +1528,8 @@ export component MainWindow inherits Window {
                     height: 36px;
                     spacing: 8px;
                     Text {
-                        width: 72px;
+                        // 与语言行保持相同的标签列宽，使两组按钮的可用宽度一致。
+                        width: 104px;
                         height: 36px;
                         text: I18n.set-theme;
                         font-size: 13px;

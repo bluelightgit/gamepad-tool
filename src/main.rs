@@ -141,6 +141,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     manager.set_history_size(tool.config().gamepad.history_size);
+    // 轨迹开关需要在采集线程启动前同步，避免配置为关闭时先积累一段旧历史。
+    manager.set_trail_recording(tool.config().ui.show_trail);
 
     if let Err(e) = manager.start() {
         let msg = if zh {

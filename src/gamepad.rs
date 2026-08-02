@@ -82,8 +82,10 @@ pub struct GamepadManager {
     clear_requests: Arc<Mutex<Vec<DeviceId>>>,
     clear_pending: Arc<AtomicBool>,
     backend_name: &'static str,
-    /// 记录日志开关（采集线程共享；关闭后停止轨迹/统计记录）
+    /// 全局记录开关（采集线程共享；关闭后停止统计与轨迹记录）
     record_log: Arc<AtomicBool>,
+    /// 轨迹记录开关（采集线程共享；关闭后不保留历史点）
+    trail_recording: Arc<AtomicBool>,
     history_cap: Arc<AtomicUsize>,
     /// 创建后端时是否启用虚拟调试手柄
     debug_virtual: bool,
@@ -107,6 +109,7 @@ impl GamepadManager {
             clear_pending: Arc::new(AtomicBool::new(false)),
             backend_name,
             record_log: Arc::new(AtomicBool::new(true)),
+            trail_recording: Arc::new(AtomicBool::new(true)),
             history_cap: Arc::new(AtomicUsize::new(DEFAULT_HISTORY_CAP)),
             debug_virtual,
             vibration_cmd: Arc::new(RwLock::new([0.0; 4])),
@@ -132,6 +135,7 @@ impl GamepadManager {
         let clear_requests = self.clear_requests.clone();
         let clear_pending = self.clear_pending.clone();
         let record_log = self.record_log.clone();
+        let trail_recording = self.trail_recording.clone();
         let history_cap = self.history_cap.clone();
         let vibration_cmd = self.vibration_cmd.clone();
         let vibration_revision = self.vibration_revision.clone();
@@ -149,6 +153,7 @@ impl GamepadManager {
                     let mut last_rate_update = Instant::now();
                     let mut last_vibration_revision: Option<u32> = None;
                     let mut last_recording = record_log.load(Ordering::Relaxed);
+                    let mut last_trail_recording = trail_recording.load(Ordering::Acquire);
                     let mut last_history_cap = history_cap.load(Ordering::Relaxed);
                     let mut events: Vec<BackendEvent> = Vec::with_capacity(16);
                     let mut next_poll = Instant::now();
@@ -166,6 +171,15 @@ impl GamepadManager {
                         // 事件发现时刻（比循环开始时刻更接近真实到达时间，
                         // 避免把 poll 耗时计入事件间隔）
                         let discovered = Instant::now();
+
+                        // 轨迹显示开关在分发事件前同步，避免关闭后仍把本批事件写入旧轨迹。
+                        let requested_trail_recording = trail_recording.load(Ordering::Acquire);
+                        if requested_trail_recording != last_trail_recording {
+                            for analyzer in analyzers.values_mut() {
+                                analyzer.set_trail_recording(requested_trail_recording);
+                            }
+                            last_trail_recording = requested_trail_recording;
+                        }
 
                         // 消费"清空历史"请求
                         if clear_pending.swap(false, Ordering::AcqRel) {
@@ -190,6 +204,7 @@ impl GamepadManager {
                                         backend.report_rate_hz(),
                                     );
                                     analyzer.set_recording(last_recording);
+                                    analyzer.set_trail_recording(last_trail_recording);
                                     analyzers.insert(desc.id, analyzer);
                                     let mut map = devices.write().unwrap();
                                     map.insert(
@@ -235,7 +250,7 @@ impl GamepadManager {
                             last_history_cap = requested_history_cap;
                         }
 
-                        // 记录日志开关同步：关闭时停止轨迹/统计记录（数据保留，冻结显示）
+                        // 全局记录开关同步：关闭时停止统计与轨迹记录（数据保留，冻结显示）
                         let recording = record_log.load(Ordering::Relaxed);
                         if recording != last_recording {
                             for analyzer in analyzers.values_mut() {
@@ -370,10 +385,10 @@ impl GamepadManager {
         Ok(())
     }
 
-    /// 记录日志开关（false = 停止轨迹/统计记录，实时状态照常）
+    /// 全局记录开关（false = 停止统计与轨迹记录，实时状态照常）
     pub fn set_record_log(&self, on: bool) {
         self.record_log.store(on, Ordering::Relaxed);
-        info!("记录日志: {}", if on { "开" } else { "关" });
+        info!("记录统计/轨迹: {}", if on { "开" } else { "关" });
     }
 
     /// 当前记录状态
@@ -381,9 +396,26 @@ impl GamepadManager {
         self.record_log.load(Ordering::Relaxed)
     }
 
+    /// 设置轨迹记录开关；关闭后立即清空分析器历史，重新开启从空轨迹开始。
+    pub fn set_trail_recording(&self, on: bool) {
+        let previous = self.trail_recording.swap(on, Ordering::AcqRel);
+        if previous == on {
+            return;
+        }
+        // 先清空已发布快照，避免 UI 在采集线程同步开关前读到旧点。
+        let mut devices = self.devices.write().unwrap();
+        for entry in devices.values_mut() {
+            entry.left_history = Arc::from(Vec::<GamepadHistoryPoint>::new());
+            entry.right_history = Arc::from(Vec::<GamepadHistoryPoint>::new());
+            entry.history_revision = entry.history_revision.wrapping_add(1);
+        }
+        info!("轨迹记录: {}", if on { "开" } else { "关" });
+    }
+
     /// 设置每侧摇杆的历史点上限（100-8000），当前设备会在采集线程中同步调整。
     pub fn set_history_size(&self, size: usize) {
-        self.history_cap.store(size.clamp(100, 8000), Ordering::Relaxed);
+        self.history_cap
+            .store(size.clamp(100, 8000), Ordering::Relaxed);
     }
 
     /// 设置活跃设备的震动（值 0.0-1.0：左/右/左扳机/右扳机）

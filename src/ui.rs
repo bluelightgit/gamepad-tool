@@ -403,8 +403,14 @@ impl UiState {
 
         let s = &entry.snapshot;
         let now = Instant::now();
-        self.left_shape_dirty |= self.left_shape.update(s.axes[0], s.axes[1], now);
-        self.right_shape_dirty |= self.right_shape.update(s.axes[2], s.axes[3], now);
+        if window.get_show_shape_area() {
+            self.left_shape_dirty |= self.left_shape.update(s.axes[0], s.axes[1], now);
+            self.right_shape_dirty |= self.right_shape.update(s.axes[2], s.axes[3], now);
+        } else {
+            // 关闭扇区时不继续累积桶状态；切回时从当前输入重新开始。
+            self.left_shape_dirty = false;
+            self.right_shape_dirty = false;
+        }
         if (self.left_shape_dirty || self.right_shape_dirty)
             && now.duration_since(self.last_shape_refresh) >= UI_SHAPE_INTERVAL
         {
@@ -740,27 +746,41 @@ impl MainWindowController {
             let state = state.clone();
             move |enabled| {
                 let mut s = state.borrow_mut();
-                if s.config.ui.show_trail == enabled {
-                    return;
+                if s.config.ui.show_trail != enabled {
+                    s.config.ui.show_trail = enabled;
+                    s.persist();
                 }
-                s.config.ui.show_trail = enabled;
                 if !enabled {
                     clear_trail_model(&s.left_trail_model);
                     clear_trail_model(&s.right_trail_model);
                 }
                 s.last_history_revision = None;
-                s.persist();
+                if let Some(m) = &s.manager {
+                    if let Ok(gm) = m.read() {
+                        gm.set_trail_recording(enabled);
+                    }
+                }
             }
         });
         self.window.on_set_show_shape_area({
             let state = state.clone();
+            let win = self.window.as_weak();
             move |enabled| {
                 let mut s = state.borrow_mut();
-                if s.config.ui.show_shape_area == enabled {
-                    return;
+                if s.config.ui.show_shape_area != enabled {
+                    s.config.ui.show_shape_area = enabled;
+                    s.persist();
                 }
-                s.config.ui.show_shape_area = enabled;
-                s.persist();
+                if !enabled {
+                    s.left_shape.reset();
+                    s.right_shape.reset();
+                    s.left_shape_dirty = false;
+                    s.right_shape_dirty = false;
+                    if let Some(w) = win.upgrade() {
+                        apply_shape_paths(&w, true, &s.left_shape);
+                        apply_shape_paths(&w, false, &s.right_shape);
+                    }
+                }
             }
         });
         self.window.on_set_inner_deadzone({
