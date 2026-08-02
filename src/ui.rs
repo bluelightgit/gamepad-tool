@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
-const MAX_TRAIL_DOTS: usize = 120;
+/// 轨迹显示上限；实际模型长度始终跟随用户选择，不会常驻分配上限数量。
+const MAX_TRAIL_DOTS: usize = 1000;
 const OUTER_SHAPE_BUCKETS: usize = 72;
 const OUTER_SHAPE_START_RADIUS: f32 = 0.65;
 const OUTER_SHAPE_CENTER_RADIUS: f32 = 0.20;
@@ -175,7 +176,8 @@ impl UiState {
             .gamepad
             .deadzone_outer
             .clamp(config.gamepad.deadzone_inner + 0.01, 1.0);
-        config.ui.trail_points = config.ui.trail_points.clamp(6, MAX_TRAIL_DOTS);
+        config.ui.trail_points = config.ui.trail_points.min(MAX_TRAIL_DOTS);
+        let trail_points = config.ui.trail_points;
         let target_fps = config.performance.target_fps as f32;
         Self {
             manager,
@@ -188,8 +190,8 @@ impl UiState {
             vib_left: 0.0,
             vib_right: 0.0,
             vib_trigger: 0.0,
-            left_trail_model: new_trail_model(),
-            right_trail_model: new_trail_model(),
+            left_trail_model: new_trail_model(trail_points),
+            right_trail_model: new_trail_model(trail_points),
             left_shape: OuterShapeTracker::new(),
             right_shape: OuterShapeTracker::new(),
             left_shape_dirty: false,
@@ -401,8 +403,14 @@ impl UiState {
 
         let s = &entry.snapshot;
         let now = Instant::now();
-        self.left_shape_dirty |= self.left_shape.update(s.axes[0], s.axes[1], now);
-        self.right_shape_dirty |= self.right_shape.update(s.axes[2], s.axes[3], now);
+        if window.get_show_shape_area() {
+            self.left_shape_dirty |= self.left_shape.update(s.axes[0], s.axes[1], now);
+            self.right_shape_dirty |= self.right_shape.update(s.axes[2], s.axes[3], now);
+        } else {
+            // 关闭扇区时不继续累积桶状态；切回时从当前输入重新开始。
+            self.left_shape_dirty = false;
+            self.right_shape_dirty = false;
+        }
         if (self.left_shape_dirty || self.right_shape_dirty)
             && now.duration_since(self.last_shape_refresh) >= UI_SHAPE_INTERVAL
         {
@@ -454,15 +462,25 @@ impl UiState {
             self.last_input_refresh = now;
         }
 
-        if self.last_history_revision != Some(entry.history_revision)
+        if !window.get_show_trail() {
+            // 关闭显示时不再读取历史并逐行更新模型；切回时由回调置空 revision，
+            // 下一次刷新会一次性同步当前选定数量的最新点。
+            self.last_history_revision = Some(entry.history_revision);
+        } else if self.last_history_revision != Some(entry.history_revision)
             && now.duration_since(self.last_trail_refresh) >= UI_TRAIL_INTERVAL
         {
-            // 模型长度恒定，只更新行数据，避免重建模型导致布局和渲染树失效。
-            let trail_points = self.config.ui.trail_points.clamp(6, MAX_TRAIL_DOTS);
-            let sampled_l = latest_points(entry.left_history.as_ref(), trail_points);
-            let sampled_r = latest_points(entry.right_history.as_ref(), trail_points);
-            update_trail_model(&self.left_trail_model, &sampled_l);
-            update_trail_model(&self.right_trail_model, &sampled_r);
+            // 模型长度由设置值决定；常规刷新只更新已有行，避免每帧重建模型。
+            let trail_points = self.config.ui.trail_points.min(MAX_TRAIL_DOTS);
+            update_trail_model(
+                &self.left_trail_model,
+                entry.left_history.as_ref(),
+                trail_points,
+            );
+            update_trail_model(
+                &self.right_trail_model,
+                entry.right_history.as_ref(),
+                trail_points,
+            );
             self.last_history_revision = Some(entry.history_revision);
             self.last_trail_refresh = now;
         }
@@ -614,7 +632,10 @@ impl MainWindowController {
         self.window
             .set_log_size(state.config.gamepad.history_size as i32);
         self.window
-            .set_trail_points(state.config.ui.trail_points.clamp(6, MAX_TRAIL_DOTS) as i32);
+            .set_trail_points(state.config.ui.trail_points.min(MAX_TRAIL_DOTS) as i32);
+        self.window.set_show_trail(state.config.ui.show_trail);
+        self.window
+            .set_show_shape_area(state.config.ui.show_shape_area);
         self.window
             .set_inner_deadzone(state.config.gamepad.deadzone_inner);
         self.window
@@ -710,9 +731,56 @@ impl MainWindowController {
             let state = state.clone();
             move |count| {
                 let mut s = state.borrow_mut();
-                s.config.ui.trail_points = (count as usize).clamp(6, MAX_TRAIL_DOTS);
+                let trail_points = (count.max(0) as usize).min(MAX_TRAIL_DOTS);
+                if s.config.ui.trail_points == trail_points {
+                    return;
+                }
+                s.config.ui.trail_points = trail_points;
+                resize_trail_model(&s.left_trail_model, trail_points);
+                resize_trail_model(&s.right_trail_model, trail_points);
                 s.last_history_revision = None;
                 s.persist();
+            }
+        });
+        self.window.on_set_show_trail({
+            let state = state.clone();
+            move |enabled| {
+                let mut s = state.borrow_mut();
+                if s.config.ui.show_trail != enabled {
+                    s.config.ui.show_trail = enabled;
+                    s.persist();
+                }
+                if !enabled {
+                    clear_trail_model(&s.left_trail_model);
+                    clear_trail_model(&s.right_trail_model);
+                }
+                s.last_history_revision = None;
+                if let Some(m) = &s.manager {
+                    if let Ok(gm) = m.read() {
+                        gm.set_trail_recording(enabled);
+                    }
+                }
+            }
+        });
+        self.window.on_set_show_shape_area({
+            let state = state.clone();
+            let win = self.window.as_weak();
+            move |enabled| {
+                let mut s = state.borrow_mut();
+                if s.config.ui.show_shape_area != enabled {
+                    s.config.ui.show_shape_area = enabled;
+                    s.persist();
+                }
+                if !enabled {
+                    s.left_shape.reset();
+                    s.right_shape.reset();
+                    s.left_shape_dirty = false;
+                    s.right_shape_dirty = false;
+                    if let Some(w) = win.upgrade() {
+                        apply_shape_paths(&w, true, &s.left_shape);
+                        apply_shape_paths(&w, false, &s.right_shape);
+                    }
+                }
             }
         });
         self.window.on_set_inner_deadzone({
@@ -929,47 +997,53 @@ fn ui_refresh_interval(fps: i32) -> Duration {
     Duration::from_secs_f64(1.0 / f64::from(fps.clamp(30, 300)))
 }
 
-fn new_trail_model() -> Rc<slint::VecModel<HistoryPoint>> {
-    let model = slint::VecModel::<HistoryPoint>::default();
-    for _ in 0..MAX_TRAIL_DOTS {
-        model.push(HistoryPoint {
-            x: 0.0,
-            y: 0.0,
-            valid: false,
-        });
+fn empty_trail_point() -> HistoryPoint {
+    HistoryPoint {
+        x: 0.0,
+        y: 0.0,
+        valid: false,
     }
-    Rc::new(model)
+}
+
+fn new_trail_model(count: usize) -> Rc<slint::VecModel<HistoryPoint>> {
+    let model = Rc::new(slint::VecModel::<HistoryPoint>::default());
+    resize_trail_model(&model, count);
+    model
+}
+
+fn resize_trail_model(model: &slint::VecModel<HistoryPoint>, count: usize) {
+    model.set_vec(
+        (0..count.min(MAX_TRAIL_DOTS))
+            .map(|_| empty_trail_point())
+            .collect::<Vec<_>>(),
+    );
 }
 
 fn clear_trail_model(model: &slint::VecModel<HistoryPoint>) {
     for index in 0..model.row_count() {
         if model.row_data(index).is_some_and(|point| point.valid) {
-            model.set_row_data(
-                index,
-                HistoryPoint {
-                    x: 0.0,
-                    y: 0.0,
-                    valid: false,
-                },
-            );
+            model.set_row_data(index, empty_trail_point());
         }
     }
 }
 
-fn update_trail_model(model: &slint::VecModel<HistoryPoint>, sampled: &[GamepadHistoryPoint]) {
-    for index in 0..MAX_TRAIL_DOTS {
-        let next = sampled.get(index).map_or(
-            HistoryPoint {
-                x: 0.0,
-                y: 0.0,
-                valid: false,
-            },
-            |point| HistoryPoint {
+fn update_trail_model(
+    model: &slint::VecModel<HistoryPoint>,
+    points: &[GamepadHistoryPoint],
+    limit: usize,
+) {
+    let model_count = model.row_count();
+    let start = points.len().saturating_sub(limit.min(model_count));
+    let visible = points.len().saturating_sub(start).min(model_count);
+    for index in 0..model_count {
+        let next = points
+            .get(start + index)
+            .filter(|_| index < visible)
+            .map_or(empty_trail_point(), |point| HistoryPoint {
                 x: point.position.0,
                 y: point.position.1,
                 valid: true,
-            },
-        );
+            });
         let changed = model.row_data(index).is_none_or(|current| {
             current.valid != next.valid
                 || current.x.to_bits() != next.x.to_bits()
@@ -979,10 +1053,6 @@ fn update_trail_model(model: &slint::VecModel<HistoryPoint>, sampled: &[GamepadH
             model.set_row_data(index, next);
         }
     }
-}
-
-fn latest_points(points: &[GamepadHistoryPoint], limit: usize) -> Vec<GamepadHistoryPoint> {
-    points[points.len().saturating_sub(limit)..].to_vec()
 }
 
 /// 按桶状态生成蓝（圆内）、绿（圆上）、红（圆外）的轮廓线和扇形填充。
@@ -1120,7 +1190,9 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     ));
     i18n.set_set_frame_rate(t("帧率", "Frame Rate"));
     i18n.set_set_log_size(t("日志大小", "Log Size"));
-    i18n.set_set_trail_points(t("轨迹点数", "Trail Points"));
+    i18n.set_set_trail_points(t("轨迹点数: ", "Trail Points: "));
+    i18n.set_toggle_shape_area(t("扇区", "Area"));
+    i18n.set_toggle_trail(t("轨迹", "Trail"));
     i18n.set_set_inner_dz(t("内死区: ", "Inner Deadzone: "));
     i18n.set_set_outer_dz(t("外死区: ", "Outer Deadzone: "));
     i18n.set_set_language(t("语言 / Language", "语言 / Language"));
@@ -1201,7 +1273,7 @@ mod tests {
 
     #[test]
     fn trail_model_is_reused_and_cleared_in_place() {
-        let model = new_trail_model();
+        let model = new_trail_model(2);
         let points = [
             GamepadHistoryPoint {
                 timestamp: 1,
@@ -1213,16 +1285,28 @@ mod tests {
             },
         ];
 
-        update_trail_model(&model, &points);
-        assert_eq!(model.row_count(), MAX_TRAIL_DOTS);
+        update_trail_model(&model, &points, 1);
+        assert_eq!(model.row_count(), 2);
         assert!(model.row_data(0).unwrap().valid);
-        assert_eq!(model.row_data(1).unwrap().x, 0.75);
-        assert!(!model.row_data(2).unwrap().valid);
+        assert_eq!(model.row_data(0).unwrap().x, 0.75);
+        assert!(!model.row_data(1).unwrap().valid);
 
         clear_trail_model(&model);
         assert!(!model.row_data(0).unwrap().valid);
         assert!(!model.row_data(1).unwrap().valid);
+        assert_eq!(model.row_count(), 2);
+    }
+
+    #[test]
+    fn trail_model_resizes_to_requested_count() {
+        let model = new_trail_model(0);
+        assert_eq!(model.row_count(), 0);
+
+        resize_trail_model(&model, MAX_TRAIL_DOTS);
         assert_eq!(model.row_count(), MAX_TRAIL_DOTS);
+
+        resize_trail_model(&model, 12);
+        assert_eq!(model.row_count(), 12);
     }
 
     #[test]
@@ -1248,19 +1332,6 @@ mod tests {
         let [blue, _, _, blue_area, _, _] = shape_paths(&shape);
         assert_eq!(blue.matches('M').count(), 1);
         assert_eq!(blue_area.matches('M').count(), 1);
-    }
-
-    #[test]
-    fn latest_points_only_keeps_tail() {
-        let points: Vec<_> = (0..10)
-            .map(|timestamp| GamepadHistoryPoint {
-                timestamp,
-                position: (timestamp as f32, 0.0),
-            })
-            .collect();
-        let tail = latest_points(&points, 3);
-        assert_eq!(tail.len(), 3);
-        assert_eq!(tail[0].timestamp, 7);
     }
 
     #[test]

@@ -80,10 +80,20 @@ pub struct UiConfig {
     /// 每侧摇杆显示的最近轨迹散点数量。
     #[serde(default = "default_trail_points")]
     pub trail_points: usize,
+    /// 是否显示摇杆历史轨迹。
+    #[serde(default = "default_display_enabled")]
+    pub show_trail: bool,
+    /// 是否显示外部死区扇形填充。
+    #[serde(default = "default_display_enabled")]
+    pub show_shape_area: bool,
 }
 
 fn default_trail_points() -> usize {
     36
+}
+
+fn default_display_enabled() -> bool {
+    true
 }
 
 impl Default for AppConfig {
@@ -121,6 +131,8 @@ impl Default for AppConfig {
                 button_size: 32,
                 joystick_size: 120,
                 trail_points: default_trail_points(),
+                show_trail: default_display_enabled(),
+                show_shape_area: default_display_enabled(),
             },
         }
     }

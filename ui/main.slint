@@ -18,8 +18,7 @@ export struct JoystickPosition {
 export struct HistoryPoint {
     x: float,
     y: float,
-    // 固定长度 trail 的占位标记：无效点（超出有效点数）不渲染，
-    // 避免 for 循环元素增删触发 slint 布局变化（会导致最大化窗口被还原，issue #2904）
+    // 当前设置数量模型的占位标记：无效点不渲染；模型只在用户调整数量时重建。
     valid: bool,
 }
 
@@ -116,6 +115,8 @@ export global I18n {
     in-out property <string> set-frame-rate: "帧率";
     in-out property <string> set-log-size: "日志大小";
     in-out property <string> set-trail-points: "轨迹点数";
+    in-out property <string> toggle-shape-area: "扇区";
+    in-out property <string> toggle-trail: "轨迹";
     in-out property <string> set-inner-dz: "内死区: ";
     in-out property <string> set-outer-dz: "外死区: ";
     in-out property <string> set-language: "语言 / Language";
@@ -215,6 +216,8 @@ component JoystickVisualizer inherits Rectangle {
     in property <string> shape-red-area: "";
     in property <float> inner-deadzone: 0.05;
     in property <float> outer-deadzone: 1.0;
+    in property <bool> show-trail: true;
+    in property <bool> show-shape-area: true;
     property <float> display-radius: 1.0;
 
     // 绝对定位结构：正方形直接基于 root 尺寸计算。
@@ -287,6 +290,7 @@ component JoystickVisualizer inherits Rectangle {
             viewbox-width: 1000;
             viewbox-height: 1000;
             commands: shape-blue-area;
+            visible: show-shape-area;
             fill: #3b82f6.transparentize(88%);
         }
         Path {
@@ -295,6 +299,7 @@ component JoystickVisualizer inherits Rectangle {
             viewbox-width: 1000;
             viewbox-height: 1000;
             commands: shape-green-area;
+            visible: show-shape-area;
             fill: #10b981.transparentize(88%);
         }
         Path {
@@ -303,6 +308,7 @@ component JoystickVisualizer inherits Rectangle {
             viewbox-width: 1000;
             viewbox-height: 1000;
             commands: shape-red-area;
+            visible: show-shape-area;
             fill: #ef4444.transparentize(88%);
         }
 
@@ -317,6 +323,7 @@ component JoystickVisualizer inherits Rectangle {
             viewbox-width: 1000;
             viewbox-height: 1000;
             commands: data.commands;
+            visible: show-shape-area;
             fill: transparent;
             stroke: data.color;
             stroke-width: 2px;
@@ -325,9 +332,9 @@ component JoystickVisualizer inherits Rectangle {
             anti-alias: true;
         }
 
-        // 历史轨迹点（越旧越透明；Rust 侧已做"越老越稀疏"采样）
+        // 历史轨迹点（Rust 侧只提供当前设置指定的最新点）
         for t[index] in trail: Rectangle {
-            visible: t.valid;
+            visible: show-trail && t.valid;
             x: parent.width / 2 + t.x / display-radius * parent.width / 2 - 1.5px;
             y: parent.height / 2 - t.y / display-radius * parent.height / 2 - 1.5px;
             width: 3px;
@@ -469,6 +476,53 @@ component SegButton {
     }
 }
 
+// 摇杆显示开关（紧凑布局，放在摇杆卡片右下角）
+component DisplayToggle inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> checked: false;
+    callback toggled;
+
+    width: 68px;
+    height: 24px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: checked ? Theme.primary : Theme.border;
+    background: checked ? Theme.primary.transparentize(12%) : Theme.surface2.transparentize(8%);
+
+    HorizontalLayout {
+        x: 6px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 12px;
+        height: 16px;
+        spacing: 5px;
+        alignment: center;
+
+        Rectangle {
+            width: 8px;
+            height: 16px;
+
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: checked ? Theme.success : Theme.text2.transparentize(30%);
+            }
+        }
+        Text {
+            height: 16px;
+            text: label;
+            font-size: 11px;
+            color: checked ? white : Theme.text2;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
 // 滑动条（轨道 + 填充 + 拇指，拖动与点击均可设置值）
 component ThemeSlider {
     in property <float> minimum: 0.0;
@@ -587,6 +641,8 @@ export component MainWindow inherits Window {
     in-out property <int> frame-rate: 120;
     in-out property <int> log-size: 2000;
     in-out property <int> trail-points: 36;
+    in-out property <bool> show-trail: true;
+    in-out property <bool> show-shape-area: true;
     in-out property <float> inner-deadzone: 0.05;
     in-out property <float> outer-deadzone: 1.0;
     in-out property <bool> record-log: false;
@@ -611,6 +667,8 @@ export component MainWindow inherits Window {
     callback set-frame-rate(int);
     callback set-log-size(int);
     callback set-trail-points(int);
+    callback set-show-trail(bool);
+    callback set-show-shape-area(bool);
     callback set-inner-deadzone(float);
     callback set-outer-deadzone(float);
     callback toggle-record-log(bool);
@@ -866,37 +924,73 @@ export component MainWindow inherits Window {
                     Card {
                         horizontal-stretch: 7;
 
-                        HorizontalLayout {
-                            spacing: 10px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            vertical-stretch: 1;
 
-                            JoystickVisualizer {
-                                horizontal-stretch: 1;
-                                vertical-stretch: 1;
-                                position: left-stick;
-                                trail: left-trail;
-                                shape-blue: left-shape-blue;
-                                shape-green: left-shape-green;
-                                shape-red: left-shape-red;
-                                shape-blue-area: left-shape-blue-area;
-                                shape-green-area: left-shape-green-area;
-                                shape-red-area: left-shape-red-area;
-                                inner-deadzone: inner-deadzone;
-                                outer-deadzone: outer-deadzone;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                width: parent.width;
+                                height: parent.height;
+
+                                JoystickVisualizer {
+                                    horizontal-stretch: 1;
+                                    vertical-stretch: 1;
+                                    position: left-stick;
+                                    trail: left-trail;
+                                    shape-blue: left-shape-blue;
+                                    shape-green: left-shape-green;
+                                    shape-red: left-shape-red;
+                                    shape-blue-area: left-shape-blue-area;
+                                    shape-green-area: left-shape-green-area;
+                                    shape-red-area: left-shape-red-area;
+                                    inner-deadzone: inner-deadzone;
+                                    outer-deadzone: outer-deadzone;
+                                    show-trail: show-trail;
+                                    show-shape-area: show-shape-area;
+                                }
+
+                                JoystickVisualizer {
+                                    horizontal-stretch: 1;
+                                    vertical-stretch: 1;
+                                    position: right-stick;
+                                    trail: right-trail;
+                                    shape-blue: right-shape-blue;
+                                    shape-green: right-shape-green;
+                                    shape-red: right-shape-red;
+                                    shape-blue-area: right-shape-blue-area;
+                                    shape-green-area: right-shape-green-area;
+                                    shape-red-area: right-shape-red-area;
+                                    inner-deadzone: inner-deadzone;
+                                    outer-deadzone: outer-deadzone;
+                                    show-trail: show-trail;
+                                    show-shape-area: show-shape-area;
+                                }
                             }
 
-                            JoystickVisualizer {
-                                horizontal-stretch: 1;
-                                vertical-stretch: 1;
-                                position: right-stick;
-                                trail: right-trail;
-                                shape-blue: right-shape-blue;
-                                shape-green: right-shape-green;
-                                shape-red: right-shape-red;
-                                shape-blue-area: right-shape-blue-area;
-                                shape-green-area: right-shape-green-area;
-                                shape-red-area: right-shape-red-area;
-                                inner-deadzone: inner-deadzone;
-                                outer-deadzone: outer-deadzone;
+                        }
+
+                        // 独立底栏：位于两组 X/Y 读数之后，避免覆盖坐标或当前点。
+                        HorizontalLayout {
+                            height: 24px;
+                            alignment: end;
+                            spacing: 4px;
+
+                            DisplayToggle {
+                                label: I18n.toggle-shape-area;
+                                checked: show-shape-area;
+                                toggled => {
+                                    show-shape-area = !show-shape-area;
+                                    set-show-shape-area(show-shape-area);
+                                }
+                            }
+                            DisplayToggle {
+                                label: I18n.toggle-trail;
+                                checked: show-trail;
+                                toggled => {
+                                    show-trail = !show-trail;
+                                    set-show-trail(show-trail);
+                                }
                             }
                         }
                     }
@@ -1260,7 +1354,8 @@ export component MainWindow inherits Window {
         x: parent.width - 374px;
         y: 54px;
         width: 360px;
-        height: Math.min(650px, parent.height - 64px);
+        // 固定内容高度，避免设置项结束后保留大块空白。
+        height: Math.min(420px, parent.height - 64px);
 
         // 背景层（PopupWindow 本身透明，需要自绘背景）
         Rectangle {
@@ -1273,140 +1368,207 @@ export component MainWindow inherits Window {
 
             VerticalLayout {
                 padding: 16px;
-                spacing: 10px;
-
-            Rectangle {
-                height: 1px;
-                background: Theme.border.transparentize(60%);
-            }
-
-            Text {
-                text: I18n.set-backend;
-                font-size: 13px;
-                color: Theme.text;
-            }
-            HorizontalLayout {
                 spacing: 8px;
-                for bk in ["wgi", "gilrs", "xinput"]: SegButton {
-                    label: bk == "wgi" ? I18n.btn-wgi : bk == "gilrs" ? I18n.btn-gilrs : I18n.btn-xinput;
-                    checked: backend-name == bk;
-                    clicked => { switch-backend(bk); }
-                }
-            }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.border.transparentize(60%);
-            }
-
-            Text {
-                text: I18n.set-frame-rate;
-                font-size: 13px;
-                color: Theme.text;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                for fr in [30, 60, 120, 180]: SegButton {
-                    label: "" + fr;
-                    checked: frame-rate == fr;
-                    clicked => { frame-rate = fr; set-frame-rate(fr); }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border.transparentize(60%);
                 }
-            }
 
-            Text {
-                text: I18n.set-log-size;
-                font-size: 13px;
-                color: Theme.text;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                for ls in [1000, 2000, 4000, 8000]: SegButton {
-                    label: "" + ls;
-                    checked: log-size == ls;
-                    clicked => { log-size = ls; set-log-size(ls); }
+                // 输入后端单独占一行，避免较长说明挤压按钮。
+                VerticalLayout {
+                    height: 58px;
+                    spacing: 4px;
+                    Text {
+                        height: 18px;
+                        text: I18n.set-backend;
+                        font-size: 13px;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        height: 36px;
+                        spacing: 8px;
+                        for bk in ["wgi", "gilrs", "xinput"]: SegButton {
+                            label: bk == "wgi" ? I18n.btn-wgi : bk == "gilrs" ? I18n.btn-gilrs : I18n.btn-xinput;
+                            checked: backend-name == bk;
+                            clicked => { switch-backend(bk); }
+                        }
+                    }
                 }
-            }
 
-            HorizontalLayout {
-                height: 32px;
-                spacing: 8px;
-                Text {
-                    text: I18n.set-trail-points;
-                    width: 66px;
-                    font-size: 13px;
-                    color: Theme.text;
-                    vertical-alignment: center;
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border.transparentize(60%);
                 }
-                for count in [12, 24, 36, 60, 120]: SegButton {
-                    label: "" + count;
-                    checked: trail-points == count;
-                    clicked => { trail-points = count; set-trail-points(count); }
-                }
-            }
 
-            Text {
-                text: I18n.set-inner-dz + Math.round(inner-deadzone * 100) / 100;
-                font-size: 13px;
-                color: Theme.text;
-            }
-            ThemeSlider {
-                minimum: 0.0;
-                maximum: 0.5;
-                value: inner-deadzone;
-                changed(v) => {
-                    inner-deadzone = v;
-                    set-inner-deadzone(v);
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 8px;
+                    Text {
+                        width: 72px;
+                        height: 36px;
+                        text: I18n.set-frame-rate;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        for fr in [30, 60, 120, 180]: SegButton {
+                            label: "" + fr;
+                            checked: frame-rate == fr;
+                            clicked => { frame-rate = fr; set-frame-rate(fr); }
+                        }
+                    }
                 }
-            }
 
-            Text {
-                text: I18n.set-outer-dz + Math.round(outer-deadzone * 100) / 100;
-                font-size: 13px;
-                color: Theme.text;
-            }
-            ThemeSlider {
-                minimum: 0.5;
-                maximum: 1.0;
-                value: outer-deadzone;
-                changed(v) => {
-                    outer-deadzone = v;
-                    set-outer-deadzone(v);
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 8px;
+                    Text {
+                        width: 72px;
+                        height: 36px;
+                        text: I18n.set-log-size;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        for ls in [1000, 2000, 4000, 8000]: SegButton {
+                            label: "" + ls;
+                            checked: log-size == ls;
+                            clicked => { log-size = ls; set-log-size(ls); }
+                        }
+                    }
                 }
-            }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.border.transparentize(60%);
-            }
-
-            Text {
-                text: I18n.set-theme;
-                font-size: 13px;
-                color: Theme.text;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                for th in ["dark", "light"]: SegButton {
-                    label: th == "dark" ? I18n.theme-dark : I18n.theme-light;
-                    icon: th == "dark" ? Icons.moon : Icons.sun;
-                    checked: theme-is-dark == (th == "dark");
-                    clicked => { set-theme(th); }
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    Text {
+                        width: 140px;
+                        height: 32px;
+                        text: I18n.set-trail-points + Math.round(trail-points);
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    ThemeSlider {
+                        horizontal-stretch: 1;
+                        minimum: 0.0;
+                        maximum: 1000.0;
+                        value: trail-points;
+                        changed(v) => {
+                            let count = Math.round(v);
+                            trail-points = count;
+                            set-trail-points(count);
+                        }
+                    }
                 }
-            }
 
-            Text {
-                text: I18n.set-language;
-                font-size: 13px;
-                color: Theme.text;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                for lg in ["zh", "en"]: SegButton {
-                    label: lg == "zh" ? I18n.lang-zh : I18n.lang-en;
-                    checked: language == lg;
-                    clicked => { language = lg; set-language(lg); }
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    Text {
+                        width: 140px;
+                        height: 32px;
+                        text: I18n.set-inner-dz + Math.round(inner-deadzone * 100) / 100;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    ThemeSlider {
+                        horizontal-stretch: 1;
+                        minimum: 0.0;
+                        maximum: 0.5;
+                        value: inner-deadzone;
+                        changed(v) => {
+                            inner-deadzone = v;
+                            set-inner-deadzone(v);
+                        }
+                    }
                 }
-            }
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    Text {
+                        width: 140px;
+                        height: 32px;
+                        text: I18n.set-outer-dz + Math.round(outer-deadzone * 100) / 100;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    ThemeSlider {
+                        horizontal-stretch: 1;
+                        minimum: 0.5;
+                        maximum: 1.0;
+                        value: outer-deadzone;
+                        changed(v) => {
+                            outer-deadzone = v;
+                            set-outer-deadzone(v);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border.transparentize(60%);
+                }
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 8px;
+                    Text {
+                        // 与语言行保持相同的标签列宽，使两组按钮的可用宽度一致。
+                        width: 104px;
+                        height: 36px;
+                        text: I18n.set-theme;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        for th in ["dark", "light"]: SegButton {
+                            label: th == "dark" ? I18n.theme-dark : I18n.theme-light;
+                            icon: th == "dark" ? Icons.moon : Icons.sun;
+                            checked: theme-is-dark == (th == "dark");
+                            clicked => { set-theme(th); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 8px;
+                    Text {
+                        width: 104px;
+                        height: 36px;
+                        text: I18n.set-language;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        for lg in ["zh", "en"]: SegButton {
+                            label: lg == "zh" ? I18n.lang-zh : I18n.lang-en;
+                            checked: language == lg;
+                            clicked => { language = lg; set-language(lg); }
+                        }
+                    }
+                }
             }
         }
     }

@@ -403,6 +403,8 @@ pub struct GamepadAnalyzer {
     sectors: usize,
     /// 记录日志开关（false = 只更新实时快照）
     recording: bool,
+    /// 轨迹开关（关闭时不保留历史点，重新开启后从空轨迹开始）
+    trail_recording: bool,
     /// 记录关闭时缓存的最后统计（冻结显示，避免 drop_rate 等随挂起时长漂移）
     frozen_stats: Option<AnalyzerStats>,
 }
@@ -426,6 +428,7 @@ impl GamepadAnalyzer {
             window_events: 0,
             sectors,
             recording: true,
+            trail_recording: true,
             frozen_stats: None,
         }
     }
@@ -470,12 +473,16 @@ impl GamepadAnalyzer {
                 Axis::LeftX | Axis::LeftY => {
                     let (x, y) = (self.snapshot.axes[0], self.snapshot.axes[1]);
                     self.left_radius.record(x, y);
-                    self.push_left(now, x, y);
+                    if self.trail_recording {
+                        self.push_left(now, x, y);
+                    }
                 }
                 Axis::RightX | Axis::RightY => {
                     let (x, y) = (self.snapshot.axes[2], self.snapshot.axes[3]);
                     self.right_radius.record(x, y);
-                    self.push_right(now, x, y);
+                    if self.trail_recording {
+                        self.push_right(now, x, y);
+                    }
                 }
             }
         }
@@ -532,6 +539,17 @@ impl GamepadAnalyzer {
         } else {
             self.frozen_stats = None;
         }
+    }
+
+    /// 设置轨迹记录开关；关闭或重新开启时都从空轨迹开始，避免显示切换前的旧点。
+    pub fn set_trail_recording(&mut self, enabled: bool) {
+        if self.trail_recording == enabled {
+            return;
+        }
+        self.trail_recording = enabled;
+        self.left_history.clear();
+        self.right_history.clear();
+        self.history_revision = self.history_revision.wrapping_add(1);
     }
 
     fn push_left(&mut self, now: Instant, x: f32, y: f32) {
@@ -918,6 +936,30 @@ mod tests {
         let s3 = a.stats();
         let avg = s3.interval.avg_interval_us.unwrap();
         assert!(avg < 10000.0, "恢复后出现污染间隔: {avg}");
+    }
+
+    #[test]
+    fn analyzer_trail_recording_off_starts_fresh_when_enabled() {
+        let mut a = GamepadAnalyzer::new(32, 8, None);
+        let now = Instant::now();
+        let axis = |value: f32| BackendEvent::AxisChanged {
+            device: 0,
+            axis: Axis::LeftX,
+            value,
+        };
+
+        a.on_event(&axis(0.2), now);
+        assert_eq!(a.left_history.len(), 1);
+
+        a.set_trail_recording(false);
+        a.on_event(&axis(0.4), now + std::time::Duration::from_millis(4));
+        assert!(a.left_history.is_empty());
+
+        a.set_trail_recording(true);
+        assert!(a.left_history.is_empty());
+        a.on_event(&axis(0.8), now + std::time::Duration::from_millis(8));
+        assert_eq!(a.left_history.len(), 1);
+        assert_eq!(a.left_history[0].position.0, 0.8);
     }
 
     #[test]
