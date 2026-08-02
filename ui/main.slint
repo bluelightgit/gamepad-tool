@@ -217,6 +217,8 @@ component JoystickVisualizer inherits Rectangle {
     in property <float> inner-deadzone: 0.05;
     in property <float> outer-deadzone: 1.0;
     in property <bool> show-trail: true;
+    // 关闭后或等待新历史点时保持隐藏，避免旧模型数据闪现。
+    in property <bool> trail-ready: true;
     in property <bool> show-shape-area: true;
     property <float> display-radius: 1.0;
 
@@ -332,15 +334,22 @@ component JoystickVisualizer inherits Rectangle {
             anti-alias: true;
         }
 
-        // 历史轨迹点（Rust 侧只提供当前设置指定的最新点）
-        for t[index] in trail: Rectangle {
-            visible: show-trail && t.valid;
-            x: parent.width / 2 + t.x / display-radius * parent.width / 2 - 1.5px;
-            y: parent.height / 2 - t.y / display-radius * parent.height / 2 - 1.5px;
-            width: 3px;
-            height: 3px;
-            border-radius: 1.5px;
-            background: Theme.success.transparentize(88% - 58% * index / Math.max(trail.length - 1, 1));
+        // 历史轨迹点（Rust 侧只提供当前设置指定的最新点）。
+        // 统一控制整个容器的可见性，避免关闭时仍逐个遍历上千个隐藏点。
+        trail-layer := Rectangle {
+            width: parent.width;
+            height: parent.height;
+            visible: show-trail && trail-ready;
+
+            for t[index] in trail: Rectangle {
+                visible: t.valid;
+                x: parent.width / 2 + t.x / display-radius * parent.width / 2 - 1.5px;
+                y: parent.height / 2 - t.y / display-radius * parent.height / 2 - 1.5px;
+                width: 3px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.success.transparentize(88% - 58% * index / Math.max(trail.length - 1, 1));
+            }
         }
 
         // 中心到当前摇杆位置的方向线。
@@ -642,6 +651,7 @@ export component MainWindow inherits Window {
     in-out property <int> log-size: 2000;
     in-out property <int> trail-points: 36;
     in-out property <bool> show-trail: true;
+    in-out property <bool> trail-ready: true;
     in-out property <bool> show-shape-area: true;
     in-out property <float> inner-deadzone: 0.05;
     in-out property <float> outer-deadzone: 1.0;
@@ -947,6 +957,7 @@ export component MainWindow inherits Window {
                                     inner-deadzone: inner-deadzone;
                                     outer-deadzone: outer-deadzone;
                                     show-trail: show-trail;
+                                    trail-ready: trail-ready;
                                     show-shape-area: show-shape-area;
                                 }
 
@@ -964,6 +975,7 @@ export component MainWindow inherits Window {
                                     inner-deadzone: inner-deadzone;
                                     outer-deadzone: outer-deadzone;
                                     show-trail: show-trail;
+                                    trail-ready: trail-ready;
                                     show-shape-area: show-shape-area;
                                 }
                             }

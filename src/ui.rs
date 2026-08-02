@@ -282,6 +282,7 @@ impl UiState {
                 self.right_shape.reset();
                 self.left_shape_dirty = false;
                 self.right_shape_dirty = false;
+                window.set_trail_ready(false);
                 apply_shape_paths(window, true, &self.left_shape);
                 apply_shape_paths(window, false, &self.right_shape);
                 self.last_packet_count = None;
@@ -387,6 +388,7 @@ impl UiState {
             window.set_active_gamepad_id(device_id as i32);
             self.last_packet_count = None;
             self.last_history_revision = None;
+            window.set_trail_ready(false);
             self.left_shape.reset();
             self.right_shape.reset();
             self.left_shape_dirty = false;
@@ -462,10 +464,36 @@ impl UiState {
             self.last_input_refresh = now;
         }
 
+        let has_history = !entry.left_history.is_empty() || !entry.right_history.is_empty();
         if !window.get_show_trail() {
-            // 关闭显示时不再读取历史并逐行更新模型；切回时由回调置空 revision，
-            // 下一次刷新会一次性同步当前选定数量的最新点。
+            // 关闭显示时不读取历史、不更新模型；重新开启前保持隐藏。
+            if window.get_trail_ready() {
+                window.set_trail_ready(false);
+            }
             self.last_history_revision = Some(entry.history_revision);
+        } else if !window.get_trail_ready() {
+            // 开启后等待清空历史之后的第一批新点，避免旧模型数据闪现。
+            if has_history
+                && self.last_history_revision != Some(entry.history_revision)
+                && now.duration_since(self.last_trail_refresh) >= UI_TRAIL_INTERVAL
+            {
+                let trail_points = self.config.ui.trail_points.min(MAX_TRAIL_DOTS);
+                update_trail_model(
+                    &self.left_trail_model,
+                    entry.left_history.as_ref(),
+                    trail_points,
+                );
+                update_trail_model(
+                    &self.right_trail_model,
+                    entry.right_history.as_ref(),
+                    trail_points,
+                );
+                window.set_trail_ready(true);
+                self.last_history_revision = Some(entry.history_revision);
+                self.last_trail_refresh = now;
+            } else if !has_history {
+                self.last_history_revision = Some(entry.history_revision);
+            }
         } else if self.last_history_revision != Some(entry.history_revision)
             && now.duration_since(self.last_trail_refresh) >= UI_TRAIL_INTERVAL
         {
@@ -634,6 +662,7 @@ impl MainWindowController {
         self.window
             .set_trail_points(state.config.ui.trail_points.min(MAX_TRAIL_DOTS) as i32);
         self.window.set_show_trail(state.config.ui.show_trail);
+        self.window.set_trail_ready(state.config.ui.show_trail);
         self.window
             .set_show_shape_area(state.config.ui.show_shape_area);
         self.window
@@ -744,15 +773,16 @@ impl MainWindowController {
         });
         self.window.on_set_show_trail({
             let state = state.clone();
+            let win = self.window.as_weak();
             move |enabled| {
                 let mut s = state.borrow_mut();
                 if s.config.ui.show_trail != enabled {
                     s.config.ui.show_trail = enabled;
                     s.persist();
                 }
-                if !enabled {
-                    clear_trail_model(&s.left_trail_model);
-                    clear_trail_model(&s.right_trail_model);
+                if let Some(w) = win.upgrade() {
+                    // 关闭和重新开启都先隐藏，等采集线程发布新历史后再显示。
+                    w.set_trail_ready(false);
                 }
                 s.last_history_revision = None;
                 if let Some(m) = &s.manager {
