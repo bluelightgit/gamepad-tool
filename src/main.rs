@@ -8,7 +8,7 @@
 //! 3. 创建输入后端 → GamepadManager → 启动采集线程
 //! 4. Slint UI 事件循环（16ms 只读快照）
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use env_logger::{Builder, Env};
 use log::{info, warn};
 use std::error::Error;
@@ -37,6 +37,10 @@ struct Args {
     #[arg(short = 'v', long)]
     verbose: bool,
 
+    /// UI 渲染方式（默认 GPU；software 可降低内存但可能增加 CPU 占用）
+    #[arg(long, value_enum, default_value_t = Renderer::Gpu)]
+    renderer: Renderer,
+
     /// 启用调试模式（虚拟手柄，需 --features debug_virtual_pad）
     #[arg(short = 'd', long)]
     debug: bool,
@@ -50,9 +54,25 @@ struct Args {
     config: String,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Renderer {
+    Gpu,
+    Software,
+}
+
+impl Renderer {
+    fn slint_backend(self) -> &'static str {
+        match self {
+            Self::Gpu => "femtovg",
+            Self::Software => "software",
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     // 解析命令行参数
     let args = Args::parse();
+    std::env::set_var("SLINT_BACKEND", args.renderer.slint_backend());
 
     // Release 构建使用 Windows GUI 子系统，默认不会额外弹出控制台。
     // 显式传入 --verbose 时分配控制台，便于从资源管理器启动后查看日志。
@@ -66,6 +86,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Builder::from_env(env).format_timestamp_millis().init();
 
     info!("启动 Gamepad Tool v{}", gamepad_tool::VERSION);
+    info!("渲染后端: {}", args.renderer.slint_backend());
 
     if args.verbose {
         info!("命令行参数: {:?}", args);

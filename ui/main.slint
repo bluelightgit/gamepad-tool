@@ -325,7 +325,7 @@ component JoystickVisualizer inherits Rectangle {
             anti-alias: true;
         }
 
-        // 历史轨迹点（越旧越透明；Rust 侧已做"越老越稀疏"采样）
+        // 历史轨迹点（Rust 侧只提供当前设置指定的最新点）
         for t[index] in trail: Rectangle {
             visible: t.valid;
             x: parent.width / 2 + t.x / display-radius * parent.width / 2 - 1.5px;
@@ -1327,20 +1327,19 @@ export component MainWindow inherits Window {
                 }
             }
 
-            HorizontalLayout {
-                height: 32px;
-                spacing: 8px;
-                Text {
-                    text: I18n.set-trail-points;
-                    width: 66px;
-                    font-size: 13px;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                }
-                for count in [12, 24, 36, 60, 120]: SegButton {
-                    label: "" + count;
-                    checked: trail-points == count;
-                    clicked => { trail-points = count; set-trail-points(count); }
+            Text {
+                text: I18n.set-trail-points + Math.round(trail-points);
+                font-size: 13px;
+                color: Theme.text;
+            }
+            ThemeSlider {
+                minimum: 0.0;
+                maximum: 1000.0;
+                value: trail-points;
+                changed(v) => {
+                    let count = Math.round(v);
+                    trail-points = count;
+                    set-trail-points(count);
                 }
             }
 

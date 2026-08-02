@@ -100,6 +100,9 @@ cargo run -- --benchmark
 
 # 启用详细日志
 cargo run -- --verbose
+
+# 切换到低内存软件渲染（默认使用 GPU 硬件渲染）
+cargo run -- --renderer software
 ```
 
 ## 🎮 功能特性
