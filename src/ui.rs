@@ -841,7 +841,7 @@ impl MainWindowController {
 
     /// 主循环：运行 Slint 事件循环
     pub fn run_with_tool(&mut self) -> Result<()> {
-        info!("Slint Gamepad Tool 启动...");
+        info!("Gamepad Tool 启动...");
 
         // 移动 manager 进共享状态
         let state = Rc::new(RefCell::new(UiState::new(
@@ -910,7 +910,7 @@ fn apply_theme(window: &MainWindow, dark: bool) {
     };
     let theme = window.global::<Theme>();
     theme.set_is_dark(dark);
-    // 设置面板控件已全部自绘（SegButton/ThemeSlider/ThemeCheckBox 用 Theme 颜色），
+    // 设置面板控件已全部自绘（SegButton/ThemeSlider 用 Theme 颜色），
     // 不再依赖 std-widgets palette
     theme.set_primary(c.0);
     theme.set_success(c.1);
@@ -1123,7 +1123,6 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     i18n.set_set_trail_points(t("轨迹点数", "Trail Points"));
     i18n.set_set_inner_dz(t("内死区: ", "Inner Deadzone: "));
     i18n.set_set_outer_dz(t("外死区: ", "Outer Deadzone: "));
-    i18n.set_set_record(t("记录日志", "Record Log"));
     i18n.set_set_language(t("语言 / Language", "语言 / Language"));
     i18n.set_set_theme(t("主题 / Theme", "主题 / Theme"));
     i18n.set_theme_dark(t("暗色", "Dark"));
@@ -1146,7 +1145,6 @@ const PLUG_BODY: &str = r#"<path d="M12 22v-5" /> <path d="M9 8V2" /> <path d="M
 const MOON_BODY: &str = r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />"#;
 const SUN_BODY: &str = r#"<circle cx="12" cy="12" r="4" /> <path d="M12 2v2" /> <path d="M12 20v2" /> <path d="m4.93 4.93 1.41 1.41" /> <path d="m17.66 17.66 1.41 1.41" /> <path d="M2 12h2" /> <path d="M20 12h2" /> <path d="m6.34 17.66-1.41 1.41" /> <path d="m19.07 4.93-1.41 1.41" />"#;
 const BATTERY_BODY: &str = r#"<path d="M15 7h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2" /> <path d="M6 7H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h1" /> <path d="m11 7-3 5h4l-3 5" /> <line x1="22" x2="22" y1="11" y2="13" />"#;
-const CHECK_BODY: &str = r#"<path d="M20 6 9 17l-5-5" />"#;
 
 // ---- lucide 图标（MIT 许可，lucide.dev） ----
 /// 生成 24x24 线性图标 image（描边色随主题）
@@ -1174,7 +1172,6 @@ fn apply_icons(window: &MainWindow, _dark: bool) {
     icons.set_moon(icon_image(MOON_BODY, c));
     icons.set_sun(icon_image(SUN_BODY, c));
     icons.set_battery(icon_image(BATTERY_BODY, c));
-    icons.set_check(icon_image(CHECK_BODY, c));
     // 记录中实心圆（success 色）；暂停用描边圆
     let filled = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="{}"/></svg>"#,

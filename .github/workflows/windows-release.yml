@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows package
+    name: Build Windows executable
     runs-on: windows-latest
 
     steps:
@@ -23,24 +23,14 @@ jobs:
       - name: Build release executable
         run: cargo build --release --locked --all-features
 
-      - name: Package executable
+      - name: Prepare Windows executable
         shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $packageName = "slint-gamepad-tool-$tag-windows-x86_64"
-          $staging = Join-Path $env:RUNNER_TEMP $packageName
-          $archivePath = Join-Path $env:GITHUB_WORKSPACE "$packageName.zip"
-
-          New-Item -ItemType Directory -Force -Path $staging | Out-Null
-          Copy-Item "target\release\slint-gamepad-tool.exe" -Destination $staging
-          Copy-Item "config.toml" -Destination $staging
-          Copy-Item "README.md" -Destination $staging
-          Copy-Item "LICENSE" -Destination $staging
-
-          Compress-Archive `
-            -Path (Join-Path $staging '*') `
-            -DestinationPath $archivePath `
-            -CompressionLevel Optimal
+          $tag = $env:TAG_NAME
+          $assetName = "gamepad-tool-$tag-windows-x86_64.exe"
+          Copy-Item "target\release\gamepad-tool.exe" -Destination $assetName
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
@@ -49,4 +39,4 @@ jobs:
           name: ${{ github.ref_name }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: slint-gamepad-tool-${{ github.ref_name }}-windows-x86_64.zip
+          files: gamepad-tool-${{ github.ref_name }}-windows-x86_64.exe

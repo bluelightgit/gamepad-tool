@@ -1,4 +1,4 @@
-// Slint Gamepad Tool - 主界面
+// Gamepad Tool - 主界面
 // 仿照原 Tauri 前端（RefactoredGamepadTestPage.vue）的布局与交互：
 // 手柄卡片行 / 摇杆可视化(轨迹+死区) / 16 按钮网格 / 6 项性能统计 / 设置面板
 
@@ -80,7 +80,6 @@ export global Icons {
     in-out property <image> moon;
     in-out property <image> sun;
     in-out property <image> battery;
-    in-out property <image> check;
 }
 
 // ---------- 界面文案（i18n；Rust 侧按语言填充） ----------
@@ -119,7 +118,6 @@ export global I18n {
     in-out property <string> set-trail-points: "轨迹点数";
     in-out property <string> set-inner-dz: "内死区: ";
     in-out property <string> set-outer-dz: "外死区: ";
-    in-out property <string> set-record: "记录日志";
     in-out property <string> set-language: "语言 / Language";
     in-out property <string> set-theme: "主题";
     in-out property <string> theme-dark: "暗色";
@@ -526,45 +524,6 @@ component ThemeSlider {
                 root.value = root.minimum + f * (root.maximum - root.minimum);
                 root.changed(root.value);
             }
-        }
-    }
-}
-
-// 复选（记录日志）
-component ThemeCheckBox {
-    in property <string> label: "";
-    in-out property <bool> checked: false;
-    callback toggled(bool);
-    height: 32px;
-
-    TouchArea {
-        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
-
-        Rectangle {
-            y: (parent.height - 16px) / 2;
-            width: 16px;
-            height: 16px;
-            border-radius: 4px;
-            background: root.checked ? Theme.primary : Theme.surface2;
-            border-width: 1px;
-            border-color: root.checked ? Theme.primary : Theme.border;
-        }
-        if root.checked: Image {
-            y: (parent.height - 14px) / 2;
-            x: 1px;
-            width: 14px;
-            height: 14px;
-            source: Icons.check;
-            colorize: white;
-        }
-        Text {
-            x: 22px;
-            width: parent.width - 22px;
-            height: 100%;
-            vertical-alignment: center;
-            text: root.label;
-            color: Theme.text;
-            font-size: 13px;
         }
     }
 }
@@ -1413,12 +1372,6 @@ export component MainWindow inherits Window {
                     outer-deadzone = v;
                     set-outer-deadzone(v);
                 }
-            }
-
-            ThemeCheckBox {
-                label: I18n.set-record;
-                checked: record-log;
-                toggled(v) => { record-log = v; toggle-record-log(v); }
             }
 
             Rectangle {

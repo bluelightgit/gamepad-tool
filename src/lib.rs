@@ -1,4 +1,4 @@
-//! Slint Gamepad Tool
+//! Gamepad Tool
 //!
 //! A high-performance native gamepad testing tool built with Slint
 
