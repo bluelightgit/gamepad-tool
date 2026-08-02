@@ -77,6 +77,13 @@ pub struct UiConfig {
     pub enable_animations: bool,
     pub button_size: u32,
     pub joystick_size: u32,
+    /// 每侧摇杆显示的最近轨迹散点数量。
+    #[serde(default = "default_trail_points")]
+    pub trail_points: usize,
+}
+
+fn default_trail_points() -> usize {
+    36
 }
 
 impl Default for AppConfig {
@@ -113,6 +120,7 @@ impl Default for AppConfig {
                 enable_animations: true,
                 button_size: 32,
                 joystick_size: 120,
+                trail_points: default_trail_points(),
             },
         }
     }

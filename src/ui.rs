@@ -17,15 +17,128 @@ use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
-const MAX_TRAIL_DOTS: usize = 150;
+const MAX_TRAIL_DOTS: usize = 120;
+const OUTER_SHAPE_BUCKETS: usize = 72;
+const OUTER_SHAPE_START_RADIUS: f32 = 0.65;
+const OUTER_SHAPE_CENTER_RADIUS: f32 = 0.20;
+const OUTER_SHAPE_CENTER_HOLD: Duration = Duration::from_millis(300);
+const OUTER_SHAPE_GREEN_MIN: f32 = 0.97;
+const OUTER_SHAPE_GREEN_MAX: f32 = 1.03;
+const OUTER_SHAPE_DISPLAY_RADIUS: f32 = 1.0;
 const UI_STATS_INTERVAL: Duration = Duration::from_millis(100);
+const UI_TRAIL_INTERVAL: Duration = Duration::from_millis(33);
+const UI_INPUT_INTERVAL: Duration = Duration::from_millis(16);
+const UI_SHAPE_INTERVAL: Duration = Duration::from_millis(33);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShapePhase {
+    Idle,
+    Collecting,
+    Finished,
+}
+
+struct OuterShapeTracker {
+    radii: [Option<f32>; OUTER_SHAPE_BUCKETS],
+    phase: ShapePhase,
+    centered_since: Option<Instant>,
+    previous_sample: Option<(f32, f32)>,
+}
+
+impl OuterShapeTracker {
+    fn new() -> Self {
+        Self {
+            radii: [None; OUTER_SHAPE_BUCKETS],
+            phase: ShapePhase::Idle,
+            centered_since: None,
+            previous_sample: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.radii.fill(None);
+        self.phase = ShapePhase::Idle;
+        self.centered_since = None;
+        self.previous_sample = None;
+    }
+
+    /// 返回轮廓是否发生变化。
+    fn update(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        let radius = x.hypot(y);
+        if self.phase == ShapePhase::Finished && radius >= OUTER_SHAPE_START_RADIUS {
+            self.radii.fill(None);
+            self.phase = ShapePhase::Collecting;
+            self.centered_since = None;
+            self.previous_sample = None;
+        } else if self.phase == ShapePhase::Idle && radius >= OUTER_SHAPE_START_RADIUS {
+            self.phase = ShapePhase::Collecting;
+        }
+
+        if self.phase != ShapePhase::Collecting {
+            self.previous_sample = None;
+            return false;
+        }
+
+        if radius <= OUTER_SHAPE_CENTER_RADIUS {
+            let since = self.centered_since.get_or_insert(now);
+            if now.duration_since(*since) >= OUTER_SHAPE_CENTER_HOLD {
+                self.phase = ShapePhase::Finished;
+            }
+            self.previous_sample = None;
+            return false;
+        }
+        self.centered_since = None;
+
+        if radius < OUTER_SHAPE_START_RADIUS {
+            self.previous_sample = None;
+            return false;
+        }
+        let angle = y.atan2(x).rem_euclid(std::f32::consts::TAU);
+        let mut changed = false;
+        if let Some((previous_angle, previous_radius)) = self.previous_sample {
+            let delta = (angle - previous_angle + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            // 最多只补相邻 90°：既能覆盖快速扫过的扇区，也不会把瞬时跳变误判成轨迹。
+            if delta.abs() <= std::f32::consts::FRAC_PI_2 {
+                let bucket_angle = std::f32::consts::TAU / OUTER_SHAPE_BUCKETS as f32;
+                let steps = (delta.abs() / bucket_angle).ceil().max(1.0) as usize;
+                for step in 1..=steps {
+                    let t = step as f32 / steps as f32;
+                    let sample_angle =
+                        (previous_angle + delta * t).rem_euclid(std::f32::consts::TAU);
+                    let sample_radius = previous_radius + (radius - previous_radius) * t;
+                    changed |= self.update_bucket(sample_angle, sample_radius);
+                }
+            } else {
+                changed |= self.update_bucket(angle, radius);
+            }
+        } else {
+            changed |= self.update_bucket(angle, radius);
+        }
+        self.previous_sample = Some((angle, radius));
+        changed
+    }
+
+    fn update_bucket(&mut self, angle: f32, radius: f32) -> bool {
+        let bucket = ((angle / std::f32::consts::TAU * OUTER_SHAPE_BUCKETS as f32) as usize)
+            .min(OUTER_SHAPE_BUCKETS - 1);
+        let previous = self.radii[bucket].unwrap_or(0.0);
+        if radius > previous {
+            self.radii[bucket] = Some(radius);
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// UI 状态（被 Timer 闭包捕获，RefCell 提供可变性）
 struct UiState {
     manager: Option<Arc<RwLock<GamepadManager>>>,
     /// 热插拔 diff：上次已知设备集合
     known_devices: HashSet<u32>,
-    last_tick: Instant,
+    /// 首次 UI 回调时才开始计时，避免把窗口/渲染器初始化耗时算进首个 FPS 窗口。
+    last_tick: Option<Instant>,
     tick_count: u64,
     fps: f32,
     /// 配置文件路径（设置持久化）
@@ -38,9 +151,16 @@ struct UiState {
     vib_trigger: f32,
     left_trail_model: Rc<slint::VecModel<HistoryPoint>>,
     right_trail_model: Rc<slint::VecModel<HistoryPoint>>,
+    left_shape: OuterShapeTracker,
+    right_shape: OuterShapeTracker,
+    left_shape_dirty: bool,
+    right_shape_dirty: bool,
+    last_shape_refresh: Instant,
     active_device_id: Option<u32>,
     last_packet_count: Option<u64>,
+    last_input_refresh: Instant,
     last_history_revision: Option<u64>,
+    last_trail_refresh: Instant,
     last_stats_refresh: Instant,
     vibration_language: String,
 }
@@ -49,14 +169,20 @@ impl UiState {
     fn new(
         manager: Option<Arc<RwLock<GamepadManager>>>,
         config_path: String,
-        config: AppConfig,
+        mut config: AppConfig,
     ) -> Self {
+        config.gamepad.deadzone_outer = config
+            .gamepad
+            .deadzone_outer
+            .clamp(config.gamepad.deadzone_inner + 0.01, 1.0);
+        config.ui.trail_points = config.ui.trail_points.clamp(6, MAX_TRAIL_DOTS);
+        let target_fps = config.performance.target_fps as f32;
         Self {
             manager,
             known_devices: HashSet::new(),
-            last_tick: Instant::now(),
+            last_tick: None,
             tick_count: 0,
-            fps: 0.0,
+            fps: target_fps,
             config_path,
             config,
             vib_left: 0.0,
@@ -64,9 +190,16 @@ impl UiState {
             vib_trigger: 0.0,
             left_trail_model: new_trail_model(),
             right_trail_model: new_trail_model(),
+            left_shape: OuterShapeTracker::new(),
+            right_shape: OuterShapeTracker::new(),
+            left_shape_dirty: false,
+            right_shape_dirty: false,
+            last_shape_refresh: Instant::now() - UI_SHAPE_INTERVAL,
             active_device_id: None,
             last_packet_count: None,
+            last_input_refresh: Instant::now() - UI_INPUT_INTERVAL,
             last_history_revision: None,
+            last_trail_refresh: Instant::now() - UI_TRAIL_INTERVAL,
             last_stats_refresh: Instant::now() - UI_STATS_INTERVAL,
             vibration_language: String::new(),
         }
@@ -86,13 +219,27 @@ impl UiState {
     /// 每 tick 刷新（16ms）
     fn refresh(&mut self, window: &MainWindow) {
         // FPS 统计（UI 更新率）
-        self.tick_count += 1;
         let now = Instant::now();
-        let elapsed = now.duration_since(self.last_tick).as_secs_f32();
-        if elapsed >= 1.0 {
-            self.fps = self.tick_count as f32 / elapsed;
+        let mut fps_changed = false;
+        if let Some(last_tick) = self.last_tick {
+            self.tick_count += 1;
+            let elapsed = now.duration_since(last_tick).as_secs_f32();
+            if elapsed >= 1.0 {
+                self.fps = self.tick_count as f32 / elapsed;
+                self.tick_count = 0;
+                self.last_tick = Some(now);
+                fps_changed = true;
+            }
+        } else {
+            self.last_tick = Some(now);
             self.tick_count = 0;
-            self.last_tick = now;
+        }
+
+        // FPS 属于 UI 自身指标，即使尚未连接手柄或暂停记录也应独立刷新。
+        if fps_changed {
+            let mut performance = window.get_performance();
+            performance.fps = self.fps;
+            window.set_performance(performance);
         }
 
         if let Some(m) = &self.manager {
@@ -128,6 +275,12 @@ impl UiState {
                 window.set_right_stick(JoystickPosition { x: 0.0, y: 0.0 });
                 clear_trail_model(&self.left_trail_model);
                 clear_trail_model(&self.right_trail_model);
+                self.left_shape.reset();
+                self.right_shape.reset();
+                self.left_shape_dirty = false;
+                self.right_shape_dirty = false;
+                apply_shape_paths(window, true, &self.left_shape);
+                apply_shape_paths(window, false, &self.right_shape);
                 self.last_packet_count = None;
                 self.last_history_revision = None;
             }
@@ -219,6 +372,12 @@ impl UiState {
             window.set_active_gamepad_id(device_id as i32);
             self.last_packet_count = None;
             self.last_history_revision = None;
+            self.left_shape.reset();
+            self.right_shape.reset();
+            self.left_shape_dirty = false;
+            self.right_shape_dirty = false;
+            apply_shape_paths(window, true, &self.left_shape);
+            apply_shape_paths(window, false, &self.right_shape);
         }
 
         let language_changed = self.vibration_language != self.config.ui.language;
@@ -228,7 +387,25 @@ impl UiState {
         }
 
         let s = &entry.snapshot;
-        if self.last_packet_count != Some(s.packet_count) {
+        let now = Instant::now();
+        self.left_shape_dirty |= self.left_shape.update(s.axes[0], s.axes[1], now);
+        self.right_shape_dirty |= self.right_shape.update(s.axes[2], s.axes[3], now);
+        if (self.left_shape_dirty || self.right_shape_dirty)
+            && now.duration_since(self.last_shape_refresh) >= UI_SHAPE_INTERVAL
+        {
+            if self.left_shape_dirty {
+                apply_shape_paths(window, true, &self.left_shape);
+                self.left_shape_dirty = false;
+            }
+            if self.right_shape_dirty {
+                apply_shape_paths(window, false, &self.right_shape);
+                self.right_shape_dirty = false;
+            }
+            self.last_shape_refresh = now;
+        }
+        if self.last_packet_count != Some(s.packet_count)
+            && (device_changed || now.duration_since(self.last_input_refresh) >= UI_INPUT_INTERVAL)
+        {
             // 实时摇杆与按钮只在输入快照变化时写入 Slint property。
             window.set_left_stick(JoystickPosition {
                 x: s.axes[0],
@@ -261,18 +438,22 @@ impl UiState {
                 }
             }
             self.last_packet_count = Some(s.packet_count);
+            self.last_input_refresh = now;
         }
 
-        if self.last_history_revision != Some(entry.history_revision) {
+        if self.last_history_revision != Some(entry.history_revision)
+            && now.duration_since(self.last_trail_refresh) >= UI_TRAIL_INTERVAL
+        {
             // 模型长度恒定，只更新行数据，避免重建模型导致布局和渲染树失效。
-            let sampled_l = sparse_sample(entry.left_history.as_ref(), MAX_TRAIL_DOTS);
-            let sampled_r = sparse_sample(entry.right_history.as_ref(), MAX_TRAIL_DOTS);
+            let trail_points = self.config.ui.trail_points.clamp(6, MAX_TRAIL_DOTS);
+            let sampled_l = latest_points(entry.left_history.as_ref(), trail_points);
+            let sampled_r = latest_points(entry.right_history.as_ref(), trail_points);
             update_trail_model(&self.left_trail_model, &sampled_l);
             update_trail_model(&self.right_trail_model, &sampled_r);
             self.last_history_revision = Some(entry.history_revision);
+            self.last_trail_refresh = now;
         }
 
-        let now = Instant::now();
         if device_changed || now.duration_since(self.last_stats_refresh) >= UI_STATS_INTERVAL {
             let st = &entry.stats;
             let interval = &st.interval;
@@ -380,7 +561,8 @@ impl MainWindowController {
 
         // 性能数据
         self.window.set_performance(PerformanceData {
-            fps: 0.0,
+            // 首秒尚无完整测量窗口，先显示目标刷新率，随后由实测值替换。
+            fps: state.config.performance.target_fps as f32,
             memory_mb: 0.0,
             rate_avg: 0.0,
             rate_min: 0.0,
@@ -418,6 +600,8 @@ impl MainWindowController {
             .set_frame_rate(state.config.performance.target_fps as i32);
         self.window
             .set_log_size(state.config.gamepad.history_size as i32);
+        self.window
+            .set_trail_points(state.config.ui.trail_points.clamp(6, MAX_TRAIL_DOTS) as i32);
         self.window
             .set_inner_deadzone(state.config.gamepad.deadzone_inner);
         self.window
@@ -509,6 +693,15 @@ impl MainWindowController {
                 s.persist();
             }
         });
+        self.window.on_set_trail_points({
+            let state = state.clone();
+            move |count| {
+                let mut s = state.borrow_mut();
+                s.config.ui.trail_points = (count as usize).clamp(6, MAX_TRAIL_DOTS);
+                s.last_history_revision = None;
+                s.persist();
+            }
+        });
         self.window.on_set_inner_deadzone({
             let state = state.clone();
             move |v| {
@@ -526,7 +719,7 @@ impl MainWindowController {
                 info!("设置外死区: {:.3}", v);
                 let mut s = state.borrow_mut();
                 if v > s.config.gamepad.deadzone_inner + 0.01 {
-                    s.config.gamepad.deadzone_outer = v;
+                    s.config.gamepad.deadzone_outer = v.min(1.0);
                     s.persist();
                 }
             }
@@ -717,7 +910,6 @@ fn apply_theme(window: &MainWindow, dark: bool) {
     theme.set_text2(c.8);
     theme.set_border(c.9);
     apply_icons(window, dark);
-    window.global::<Icons>().set_app_icon(app_icon_image());
 }
 
 fn ui_refresh_interval(fps: i32) -> Duration {
@@ -776,23 +968,93 @@ fn update_trail_model(model: &slint::VecModel<HistoryPoint>, sampled: &[GamepadH
     }
 }
 
-/// 轨迹稀疏采样：越老的点越稀疏（sqrt 分布索引），保证长轨迹环绕一周仍可见轮廓
-///
-/// 返回最多 max_dots 个点：新点（大索引）全保留密度高，老点按比例抽稀。
-fn sparse_sample(points: &[GamepadHistoryPoint], max_dots: usize) -> Vec<GamepadHistoryPoint> {
-    let n = points.len();
-    if n <= max_dots {
-        return points.to_vec();
-    }
-    let m = max_dots;
-    let mut out = Vec::with_capacity(m);
-    for j in 0..m {
-        let i = (((n - 1) as f64) * ((j as f64) / ((m - 1) as f64)).sqrt()).round() as usize;
-        if out.last().map(|p: &GamepadHistoryPoint| p.position) != Some(points[i].position) {
-            out.push(points[i].clone());
+fn latest_points(points: &[GamepadHistoryPoint], limit: usize) -> Vec<GamepadHistoryPoint> {
+    points[points.len().saturating_sub(limit)..].to_vec()
+}
+
+/// 按桶状态生成蓝（圆内）、绿（圆上）、红（圆外）的轮廓线和扇形填充。
+fn shape_paths(shape: &OuterShapeTracker) -> [SharedString; 6] {
+    use std::fmt::Write;
+
+    let mut lines = [String::new(), String::new(), String::new()];
+    let mut areas = [String::new(), String::new(), String::new()];
+    let statuses: [Option<usize>; OUTER_SHAPE_BUCKETS] = std::array::from_fn(|index| {
+        shape.radii[index].map(|radius| {
+            if radius < OUTER_SHAPE_GREEN_MIN {
+                0
+            } else if radius <= OUTER_SHAPE_GREEN_MAX {
+                1
+            } else {
+                2
+            }
+        })
+    });
+    let point = |angle: f32, radius: f32| {
+        let x = angle.cos() * radius;
+        let y = angle.sin() * radius;
+        (
+            (x / OUTER_SHAPE_DISPLAY_RADIUS + 1.0) * 500.0,
+            (1.0 - y / OUTER_SHAPE_DISPLAY_RADIUS) * 500.0,
+        )
+    };
+    let bucket_angle = std::f32::consts::TAU / OUTER_SHAPE_BUCKETS as f32;
+    let half_bucket = bucket_angle / 2.0;
+    for status in 0..3 {
+        let mut index = 0;
+        while index < OUTER_SHAPE_BUCKETS {
+            if statuses[index] != Some(status) {
+                index += 1;
+                continue;
+            }
+            let start = index;
+            while index + 1 < OUTER_SHAPE_BUCKETS && statuses[index + 1] == Some(status) {
+                index += 1;
+            }
+            let end = index;
+            let start_angle = bucket_angle * start as f32 - half_bucket;
+            let (start_x, start_y) = point(start_angle, shape.radii[start].unwrap_or(0.0));
+            let _ = write!(areas[status], "M 500 500 L {start_x:.1} {start_y:.1} ");
+            let _ = write!(lines[status], "M {start_x:.1} {start_y:.1} ");
+            for bucket in start..=end {
+                let end_angle = bucket_angle * bucket as f32 + half_bucket;
+                let (end_x, end_y) = point(end_angle, shape.radii[bucket].unwrap_or(0.0));
+                let _ = write!(areas[status], "L {end_x:.1} {end_y:.1} ");
+                let _ = write!(lines[status], "L {end_x:.1} {end_y:.1} ");
+            }
+            areas[status].push_str("Z ");
+            if start == 0 && end == OUTER_SHAPE_BUCKETS - 1 {
+                lines[status].push_str("Z ");
+            }
+            index += 1;
         }
     }
-    out
+    [
+        lines[0].clone().into(),
+        lines[1].clone().into(),
+        lines[2].clone().into(),
+        areas[0].clone().into(),
+        areas[1].clone().into(),
+        areas[2].clone().into(),
+    ]
+}
+
+fn apply_shape_paths(window: &MainWindow, left: bool, shape: &OuterShapeTracker) {
+    let [blue, green, red, blue_area, green_area, red_area] = shape_paths(shape);
+    if left {
+        window.set_left_shape_blue(blue);
+        window.set_left_shape_green(green);
+        window.set_left_shape_red(red);
+        window.set_left_shape_blue_area(blue_area);
+        window.set_left_shape_green_area(green_area);
+        window.set_left_shape_red_area(red_area);
+    } else {
+        window.set_right_shape_blue(blue);
+        window.set_right_shape_green(green);
+        window.set_right_shape_red(red);
+        window.set_right_shape_blue_area(blue_area);
+        window.set_right_shape_green_area(green_area);
+        window.set_right_shape_red_area(red_area);
+    }
 }
 
 /// 应用界面语言（中/英两套文案）
@@ -815,7 +1077,7 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     i18n.set_gamepad_id(t("手柄", "Pad"));
     i18n.set_wireless(t("无线", "Wireless"));
     i18n.set_wired(t("有线", "Wired"));
-    i18n.set_vib_title(t("震动测试: ", "Vibration: "));
+    i18n.set_vib_title(t("震动测试", "Vibration Test"));
     i18n.set_vib_unsupported(t(
         "当前设备/后端不支持震动",
         "Vibration not supported by device/backend",
@@ -845,6 +1107,7 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     ));
     i18n.set_set_frame_rate(t("帧率", "Frame Rate"));
     i18n.set_set_log_size(t("日志大小", "Log Size"));
+    i18n.set_set_trail_points(t("轨迹点数", "Trail Points"));
     i18n.set_set_inner_dz(t("内死区: ", "Inner Deadzone: "));
     i18n.set_set_outer_dz(t("外死区: ", "Outer Deadzone: "));
     i18n.set_set_record(t("记录日志", "Record Log"));
@@ -883,10 +1146,11 @@ fn icon_image(body: &str, color: &str) -> slint::Image {
 }
 
 /// 按主题填充所有图标（在 apply_theme 中调用；主题切换时颜色随之更新）
-fn apply_icons(window: &MainWindow, dark: bool) {
+fn apply_icons(window: &MainWindow, _dark: bool) {
     let icons = window.global::<Icons>();
-    let c = if dark { "#94a3b8" } else { "#6b7280" }; // text2
-    let ok = if dark { "#10b981" } else { "#059669" }; // success
+    // Image.colorize 会与源图颜色相乘，因此 SVG 必须使用白色蒙版，才能在 Slint
+    // 侧按组件的实际背景准确着色。
+    let c = "#ffffff";
     icons.set_gamepad(icon_image(GAMEPAD_BODY, c));
     icons.set_settings(icon_image(SETTINGS_BODY, c));
     icons.set_trash(icon_image(TRASH_BODY, c));
@@ -901,22 +1165,10 @@ fn apply_icons(window: &MainWindow, dark: bool) {
     // 记录中实心圆（success 色）；暂停用描边圆
     let filled = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="{}"/></svg>"#,
-        ok
+        c
     );
     icons.set_circle_on(slint::Image::load_from_svg_data(filled.as_bytes()).unwrap_or_default());
     icons.set_circle_off(icon_image(CIRCLE_BODY, c));
-}
-
-/// 应用图标：蓝色圆角背景 + 白色手柄
-fn app_icon_image() -> slint::Image {
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-        <rect x="14" y="14" width="228" height="228" rx="52" fill="#2563eb"/>
-        <g transform="translate(32 32) scale(8)" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</g>
-        </svg>"##,
-        GAMEPAD_BODY
-    );
-    slint::Image::load_from_svg_data(svg.as_bytes()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -926,9 +1178,15 @@ mod tests {
     #[test]
     fn refresh_interval_keeps_fractional_milliseconds() {
         assert_eq!(ui_refresh_interval(60), Duration::from_secs_f64(1.0 / 60.0));
-        assert_eq!(ui_refresh_interval(180), Duration::from_secs_f64(1.0 / 180.0));
+        assert_eq!(
+            ui_refresh_interval(180),
+            Duration::from_secs_f64(1.0 / 180.0)
+        );
         assert_eq!(ui_refresh_interval(1), Duration::from_secs_f64(1.0 / 30.0));
-        assert_eq!(ui_refresh_interval(999), Duration::from_secs_f64(1.0 / 300.0));
+        assert_eq!(
+            ui_refresh_interval(999),
+            Duration::from_secs_f64(1.0 / 300.0)
+        );
     }
 
     #[test]
@@ -955,5 +1213,84 @@ mod tests {
         assert!(!model.row_data(0).unwrap().valid);
         assert!(!model.row_data(1).unwrap().valid);
         assert_eq!(model.row_count(), MAX_TRAIL_DOTS);
+    }
+
+    #[test]
+    fn outer_shape_paths_are_split_by_radius_status() {
+        let mut shape = OuterShapeTracker::new();
+        shape.radii[0] = Some(0.8);
+        shape.radii[1] = Some(1.0);
+        shape.radii[2] = Some(1.1);
+
+        let [blue, green, red, blue_area, green_area, red_area] = shape_paths(&shape);
+        assert!(!blue.is_empty());
+        assert!(!green.is_empty());
+        assert!(!red.is_empty());
+        assert!(!blue_area.is_empty());
+        assert!(!green_area.is_empty());
+        assert!(!red_area.is_empty());
+    }
+
+    #[test]
+    fn uniform_outer_shape_is_rendered_as_one_compact_fan() {
+        let mut shape = OuterShapeTracker::new();
+        shape.radii.fill(Some(0.8));
+        let [blue, _, _, blue_area, _, _] = shape_paths(&shape);
+        assert_eq!(blue.matches('M').count(), 1);
+        assert_eq!(blue_area.matches('M').count(), 1);
+    }
+
+    #[test]
+    fn latest_points_only_keeps_tail() {
+        let points: Vec<_> = (0..10)
+            .map(|timestamp| GamepadHistoryPoint {
+                timestamp,
+                position: (timestamp as f32, 0.0),
+            })
+            .collect();
+        let tail = latest_points(&points, 3);
+        assert_eq!(tail.len(), 3);
+        assert_eq!(tail[0].timestamp, 7);
+    }
+
+    #[test]
+    fn outer_shape_starts_a_fresh_round_after_returning_to_center() {
+        let mut shape = OuterShapeTracker::new();
+        let now = Instant::now();
+        assert!(shape.update(0.8, 0.0, now));
+        assert_eq!(shape.radii.iter().flatten().count(), 1);
+
+        assert!(!shape.update(0.0, 0.0, now + Duration::from_millis(1)));
+        assert!(!shape.update(0.0, 0.0, now + Duration::from_millis(302)));
+        assert_eq!(shape.phase, ShapePhase::Finished);
+
+        assert!(shape.update(0.0, 1.1, now + Duration::from_millis(303)));
+        assert_eq!(shape.phase, ShapePhase::Collecting);
+        assert_eq!(shape.radii.iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn outer_shape_interpolates_fast_neighboring_motion_without_overshoot() {
+        let mut shape = OuterShapeTracker::new();
+        let now = Instant::now();
+        assert!(shape.update(0.8, 0.0, now));
+        let angle = std::f32::consts::FRAC_PI_6;
+        assert!(shape.update(
+            angle.cos() * 0.9,
+            angle.sin() * 0.9,
+            now + Duration::from_millis(10),
+        ));
+
+        assert!(shape.radii.iter().flatten().count() >= 6);
+        assert!(shape.radii.iter().flatten().all(|radius| *radius <= 0.9));
+    }
+
+    #[test]
+    fn outer_shape_does_not_fill_an_implausible_jump() {
+        let mut shape = OuterShapeTracker::new();
+        let now = Instant::now();
+        assert!(shape.update(0.8, 0.0, now));
+        assert!(shape.update(-0.8, 0.0, now + Duration::from_millis(10)));
+        assert_eq!(shape.radii.iter().flatten().count(), 2);
     }
 }

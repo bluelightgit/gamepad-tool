@@ -23,9 +23,10 @@ memory_limit_mb = 100
 
 [ui]
 theme = "dark"
-language = "zh"
+language = "en"
 show_fps_counter = true
 show_memory_usage = false
 enable_animations = true
 button_size = 32
 joystick_size = 120
+trail_points = 12

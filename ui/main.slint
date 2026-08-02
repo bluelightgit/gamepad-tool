@@ -81,7 +81,6 @@ export global Icons {
     in-out property <image> sun;
     in-out property <image> battery;
     in-out property <image> check;
-    in-out property <image> app-icon;
 }
 
 // ---------- 界面文案（i18n；Rust 侧按语言填充） ----------
@@ -93,7 +92,7 @@ export global I18n {
     in-out property <string> gamepad-id: "手柄";
     in-out property <string> wireless: "无线";
     in-out property <string> wired: "有线";
-    in-out property <string> vib-title: "震动测试: ";
+    in-out property <string> vib-title: "震动测试";
     in-out property <string> vib-unsupported: "当前设备/后端不支持震动";
     in-out property <string> vib-left: "左马达";
     in-out property <string> vib-right: "右马达";
@@ -117,17 +116,18 @@ export global I18n {
     in-out property <string> set-backend: "输入后端（切换后自动重启采集）";
     in-out property <string> set-frame-rate: "帧率";
     in-out property <string> set-log-size: "日志大小";
+    in-out property <string> set-trail-points: "轨迹点数";
     in-out property <string> set-inner-dz: "内死区: ";
     in-out property <string> set-outer-dz: "外死区: ";
     in-out property <string> set-record: "记录日志";
     in-out property <string> set-language: "语言 / Language";
-    in-out property <string> set-theme: "主题 / Theme";
+    in-out property <string> set-theme: "主题";
     in-out property <string> theme-dark: "暗色";
     in-out property <string> theme-light: "亮色";
     in-out property <string> lang-zh: "中文";
     in-out property <string> lang-en: "English";
-    in-out property <string> btn-wgi: "WGI 直连";
-    in-out property <string> btn-gilrs: "gilrs (SDL)";
+    in-out property <string> btn-wgi: "WGI";
+    in-out property <string> btn-gilrs: "SDL";
     in-out property <string> btn-xinput: "XInput";
 }
 
@@ -205,21 +205,29 @@ component StatusBanner inherits Rectangle {
 }
 
 // 摇杆可视化：轨迹 + 死区圈 + 十字线 + 读数
-// 圆基于 root 尺寸自适应，窗口缩放时不留空白
+// 坐标区固定表示 [-1, 1] × [-1, 1]，窗口缩放时保持正方形。
 component JoystickVisualizer inherits Rectangle {
     in property <JoystickPosition> position: { x: 0, y: 0 };
     in property <[HistoryPoint]> trail: [];
+    in property <string> shape-blue: "";
+    in property <string> shape-green: "";
+    in property <string> shape-red: "";
+    in property <string> shape-blue-area: "";
+    in property <string> shape-green-area: "";
+    in property <string> shape-red-area: "";
     in property <float> inner-deadzone: 0.05;
     in property <float> outer-deadzone: 1.0;
+    property <float> display-radius: 1.0;
 
-    // 绝对定位结构（无中间布局层）：圆直接基于 root 尺寸计算，
-    // 圆 = min(root 宽, root 高 - 读数行)，天然不溢出、随窗口缩放
-    Rectangle {
+    // 绝对定位结构：正方形直接基于 root 尺寸计算。
+    plot := Rectangle {
+        property <float> current-end-x: 500 + position.x / display-radius * 500;
+        property <float> current-end-y: 500 - position.y / display-radius * 500;
         x: (parent.width - Math.min(parent.width, parent.height - 24px)) / 2;
         y: (parent.height - 24px - Math.min(parent.width, parent.height - 24px)) / 2;
         width: Math.min(parent.width, parent.height - 24px);
         height: Math.min(parent.width, parent.height - 24px);
-        border-radius: Math.min(parent.width, parent.height - 24px) / 2;
+        border-radius: 6px;
         background: Theme.surface2;
         border-width: 2px;
         border-color: Theme.border;
@@ -254,52 +262,108 @@ component JoystickVisualizer inherits Rectangle {
 
         // 内死区圈
         Rectangle {
-            x: parent.width / 2 - parent.width * inner-deadzone / 2;
-            y: parent.height / 2 - parent.height * inner-deadzone / 2;
-            width: parent.width * inner-deadzone;
-            height: parent.height * inner-deadzone;
-            border-radius: parent.width * inner-deadzone / 2;
+            x: parent.width / 2 - parent.width * inner-deadzone / display-radius / 2;
+            y: parent.height / 2 - parent.height * inner-deadzone / display-radius / 2;
+            width: parent.width * inner-deadzone / display-radius;
+            height: parent.height * inner-deadzone / display-radius;
+            border-radius: parent.width * inner-deadzone / display-radius / 2;
             border-width: 1px;
             border-color: Theme.warning.transparentize(50%);
         }
 
         // 外死区圈（上限）
         Rectangle {
-            x: parent.width / 2 - parent.width * Math.min(outer-deadzone, 1.0) / 2;
-            y: parent.height / 2 - parent.height * Math.min(outer-deadzone, 1.0) / 2;
-            width: parent.width * Math.min(outer-deadzone, 1.0);
-            height: parent.height * Math.min(outer-deadzone, 1.0);
-            border-radius: parent.width * Math.min(outer-deadzone, 1.0) / 2;
+            x: parent.width / 2 - parent.width * Math.min(outer-deadzone, display-radius) / display-radius / 2;
+            y: parent.height / 2 - parent.height * Math.min(outer-deadzone, display-radius) / display-radius / 2;
+            width: parent.width * Math.min(outer-deadzone, display-radius) / display-radius;
+            height: parent.height * Math.min(outer-deadzone, display-radius) / display-radius;
+            border-radius: parent.width * Math.min(outer-deadzone, display-radius) / display-radius / 2;
             border-width: 1px;
             border-color: Theme.danger.transparentize(60%);
         }
 
-        // 外圈
-        Rectangle {
-            x: 4px;
-            y: 4px;
-            width: parent.width - 8px;
-            height: parent.height - 8px;
-            border-radius: (parent.width - 8px) / 2;
-            border-width: 1px;
-            border-color: Theme.border.transparentize(50%);
+        // 每个角度桶用自身状态色透明覆盖，帮助观察外部死区的形状和范围。
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: shape-blue-area;
+            fill: #3b82f6.transparentize(88%);
+        }
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: shape-green-area;
+            fill: #10b981.transparentize(88%);
+        }
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: shape-red-area;
+            fill: #ef4444.transparentize(88%);
         }
 
-        // 历史轨迹（点带 + 尾部渐隐；Rust 侧已做"越老越稀疏"采样）
+        // 72 个角度桶组成外轮廓：蓝=圆内、绿=圆上、红=圆外。
+        for data in [
+            { commands: shape-blue, color: #3b82f6 },
+            { commands: shape-green, color: #10b981 },
+            { commands: shape-red, color: #ef4444 },
+        ]: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: data.commands;
+            fill: transparent;
+            stroke: data.color;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            anti-alias: true;
+        }
+
+        // 历史轨迹点（越旧越透明；Rust 侧已做"越老越稀疏"采样）
         for t[index] in trail: Rectangle {
             visible: t.valid;
-            x: parent.width / 2 + t.x * parent.width / 2 - 1.5px;
-            y: parent.height / 2 - t.y * parent.height / 2 - 1.5px;
+            x: parent.width / 2 + t.x / display-radius * parent.width / 2 - 1.5px;
+            y: parent.height / 2 - t.y / display-radius * parent.height / 2 - 1.5px;
             width: 3px;
             height: 3px;
             border-radius: 1.5px;
-            background: Theme.success.transparentize(30% + 60% * index / Math.max(trail.length, 1));
+            background: Theme.success.transparentize(88% - 58% * index / Math.max(trail.length - 1, 1));
+        }
+
+        // 中心到当前摇杆位置的方向线。
+        current-line := Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fill: transparent;
+            stroke: Theme.text.transparentize(55%);
+            stroke-width: 1.5px;
+            stroke-line-cap: round;
+            anti-alias: true;
+
+            MoveTo {
+                x: 500;
+                y: 500;
+            }
+            LineTo {
+                x: plot.current-end-x;
+                y: plot.current-end-y;
+            }
         }
 
         // 当前位置指示器
         Rectangle {
-            x: parent.width / 2 + position.x * parent.width / 2 - 7px;
-            y: parent.height / 2 - position.y * parent.height / 2 - 7px;
+            x: parent.width / 2 + position.x / display-radius * parent.width / 2 - 7px;
+            y: parent.height / 2 - position.y / display-radius * parent.height / 2 - 7px;
             width: 14px;
             height: 14px;
             border-radius: 7px;
@@ -385,24 +449,25 @@ component SegButton {
         touch := TouchArea {
             clicked => { root.clicked(); }
 
-            HorizontalLayout {
-                spacing: 5px;
-                alignment: center;
-                width: 100%;
-                height: 100%;
-
-                if root.icon.width > 0: Image {
-                    source: root.icon;
-                    width: 14px;
-                    height: 14px;
-                }
-                Text {
-                    text: root.label;
-                    font-size: 13px;
-                    color: root.checked ? white : Theme.text;
-                }
+            if root.icon.width > 0: Image {
+                source: root.icon;
+                colorize: root.checked ? white : Theme.text2;
+                x: 10px;
+                y: (parent.height - 14px) / 2;
+                width: 14px;
+                height: 14px;
+            }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.label;
+                font-size: 13px;
+                color: root.checked ? white : Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
+
     }
 }
 
@@ -416,25 +481,29 @@ component ThemeSlider {
     horizontal-stretch: 1;
 
     TouchArea {
+        property <float> fraction: (root.value - root.minimum) / (root.maximum - root.minimum);
+
         // 轨道底
         Rectangle {
+            x: 9px;
             y: (parent.height - 4px) / 2;
             height: 4px;
-            width: 100%;
+            width: parent.width - 18px;
             border-radius: 2px;
             background: Theme.border;
         }
         // 已填充部分（右侧浅色看不清 → 用 primary 高亮）
         Rectangle {
+            x: 9px;
             y: (parent.height - 4px) / 2;
             height: 4px;
-            width: parent.width * ((root.value - root.minimum) / (root.maximum - root.minimum));
+            width: (parent.width - 18px) * parent.fraction;
             border-radius: 2px;
             background: Theme.primary;
         }
         // 拇指
         Rectangle {
-            x: (parent.width - 18px) * ((root.value - root.minimum) / (root.maximum - root.minimum));
+            x: (parent.width - 18px) * parent.fraction;
             y: (parent.height - 18px) / 2;
             width: 18px;
             height: 18px;
@@ -445,13 +514,13 @@ component ThemeSlider {
         }
 
         clicked => {
-            let f = Math.min(Math.max(self.mouse_x / parent.width, 0.0), 1.0);
+            let f = Math.min(Math.max((self.mouse_x - 9px) / (parent.width - 18px), 0.0), 1.0);
             root.value = root.minimum + f * (root.maximum - root.minimum);
             root.changed(root.value);
         }
         moved => {
             if self.pressed {
-                let f = Math.min(Math.max(self.mouse_x / parent.width, 0.0), 1.0);
+                let f = Math.min(Math.max((self.mouse_x - 9px) / (parent.width - 18px), 0.0), 1.0);
                 root.value = root.minimum + f * (root.maximum - root.minimum);
                 root.changed(root.value);
             }
@@ -484,6 +553,7 @@ component ThemeCheckBox {
             width: 14px;
             height: 14px;
             source: Icons.check;
+            colorize: white;
         }
         Text {
             x: 22px;
@@ -499,7 +569,8 @@ component ThemeCheckBox {
 
 export component MainWindow inherits Window {
     title: I18n.app-title;
-    icon: Icons.app-icon;
+    // 使用编译期嵌入的透明位图；Windows 标题栏/任务栏无法稳定使用运行时 SVG 图像。
+    icon: @image-url("../assets/app-icon.png");
     preferred-width: 980px;
     preferred-height: 720px;
     // 窗口最小尺寸：防止 slint 把窗口 shrink 到内容宽度（内容比窗口窄时窗口会被锁在内容宽）
@@ -515,6 +586,18 @@ export component MainWindow inherits Window {
     in-out property <JoystickPosition> right-stick: { x: 0.0, y: 0.0 };
     in-out property <[HistoryPoint]> left-trail: [];
     in-out property <[HistoryPoint]> right-trail: [];
+    in-out property <string> left-shape-blue: "";
+    in-out property <string> left-shape-green: "";
+    in-out property <string> left-shape-red: "";
+    in-out property <string> left-shape-blue-area: "";
+    in-out property <string> left-shape-green-area: "";
+    in-out property <string> left-shape-red-area: "";
+    in-out property <string> right-shape-blue: "";
+    in-out property <string> right-shape-green: "";
+    in-out property <string> right-shape-red: "";
+    in-out property <string> right-shape-blue-area: "";
+    in-out property <string> right-shape-green-area: "";
+    in-out property <string> right-shape-red-area: "";
 
     in-out property <[ButtonStateData]> buttons: [
         { label: "A", is-pressed: false, value: 0 }, { label: "B", is-pressed: false, value: 0 },
@@ -542,6 +625,7 @@ export component MainWindow inherits Window {
     // 设置（P3 完善；此处已接线回调）
     in-out property <int> frame-rate: 120;
     in-out property <int> log-size: 2000;
+    in-out property <int> trail-points: 36;
     in-out property <float> inner-deadzone: 0.05;
     in-out property <float> outer-deadzone: 1.0;
     in-out property <bool> record-log: false;
@@ -565,6 +649,7 @@ export component MainWindow inherits Window {
     callback switch-backend(string);
     callback set-frame-rate(int);
     callback set-log-size(int);
+    callback set-trail-points(int);
     callback set-inner-deadzone(float);
     callback set-outer-deadzone(float);
     callback toggle-record-log(bool);
@@ -577,25 +662,34 @@ export component MainWindow inherits Window {
     VerticalLayout {
         padding: 0px;
         spacing: 0px;
-
         // 顶部工具栏
         Rectangle {
-            height: 46px;
+            // height: 46px;
             horizontal-stretch: 1;
             background: Theme.primary;
-
             HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 14px;
                 spacing: 10px;
-
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: center;
-                    Image {
-                        source: Icons.gamepad;
-                        width: 20px;
-                        height: 20px;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 8px;
+                        background: white.transparentize(88%);
+                        border-width: 2px;
+                        border-color: white.transparentize(52%);
+
+                        Image {
+                            source: Icons.gamepad;
+                            colorize: white;
+                            width: 18px;
+                            height: 18px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
                     }
                     Text {
                         text: I18n.app-title;
@@ -605,24 +699,10 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Text {
-                    text: backend-name;
-                    font-size: 12px;
-                    color: white.transparentize(25%);
-                    vertical-alignment: center;
-                }
-
                 Rectangle { horizontal-stretch: 1; }
 
                 Text {
                     text: "FPS " + Math.round(performance.fps);
-                    font-size: 13px;
-                    font-weight: 600;
-                    color: white;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: Math.round(performance.rate-avg) + " Hz";
                     font-size: 13px;
                     font-weight: 600;
                     color: white;
@@ -651,6 +731,7 @@ export component MainWindow inherits Window {
 
                 Image {
                     source: Icons.settings;
+                    colorize: white;
                     width: 22px;
                     height: 22px;
                     x: (parent.width - 22px) / 2;
@@ -740,6 +821,7 @@ export component MainWindow inherits Window {
                                         spacing: 4px;
                                         Image {
                                             source: gamepad.wireless ? Icons.wifi : Icons.plug;
+                                            colorize: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : (gamepad.wireless ? Theme.warning : Theme.text2);
                                             width: 11px;
                                             height: 11px;
                                         }
@@ -772,6 +854,7 @@ export component MainWindow inherits Window {
                                         }
                                         if gamepad.charging: Image {
                                             source: Icons.battery;
+                                            colorize: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : Theme.success;
                                             width: 9px;
                                             height: 9px;
                                         }
@@ -807,6 +890,12 @@ export component MainWindow inherits Window {
                                 vertical-stretch: 1;
                                 position: left-stick;
                                 trail: left-trail;
+                                shape-blue: left-shape-blue;
+                                shape-green: left-shape-green;
+                                shape-red: left-shape-red;
+                                shape-blue-area: left-shape-blue-area;
+                                shape-green-area: left-shape-green-area;
+                                shape-red-area: left-shape-red-area;
                                 inner-deadzone: inner-deadzone;
                                 outer-deadzone: outer-deadzone;
                             }
@@ -816,6 +905,12 @@ export component MainWindow inherits Window {
                                 vertical-stretch: 1;
                                 position: right-stick;
                                 trail: right-trail;
+                                shape-blue: right-shape-blue;
+                                shape-green: right-shape-green;
+                                shape-red: right-shape-red;
+                                shape-blue-area: right-shape-blue-area;
+                                shape-green-area: right-shape-green-area;
+                                shape-red-area: right-shape-red-area;
                                 inner-deadzone: inner-deadzone;
                                 outer-deadzone: outer-deadzone;
                             }
@@ -844,13 +939,14 @@ export component MainWindow inherits Window {
                                             spacing: 5px;
                                             Image {
                                                 source: Icons.gamepad;
+                                                colorize: Theme.text2;
                                                 width: 12px;
                                                 height: 12px;
                                             }
                                             Text {
-                                                text: I18n.vib-title + vibration-cap-text;
+                                                text: I18n.vib-title;
                                                 font-size: 12px;
-                                                color: vibration-cap-text == "" ? Theme.text2 : Theme.text;
+                                                color: Theme.text;
                                             }
                                         }
                                     }
@@ -947,21 +1043,22 @@ export component MainWindow inherits Window {
                                             border-radius: 6px;
                                             background: Theme.primary;
 
-                                            HorizontalLayout {
+                                            Image {
+                                                source: Icons.zap;
+                                                colorize: white;
+                                                x: 7px;
+                                                y: (parent.height - 12px) / 2;
+                                                width: 12px;
+                                                height: 12px;
+                                            }
+                                            Text {
                                                 width: parent.width;
                                                 height: parent.height;
-                                                spacing: 4px;
-                                                alignment: center;
-                                                Image {
-                                                    source: Icons.zap;
-                                                    width: 12px;
-                                                    height: 12px;
-                                                }
-                                                Text {
-                                                    text: I18n.vib-test;
-                                                    font-size: 11px;
-                                                    color: white;
-                                                }
+                                                text: I18n.vib-test;
+                                                font-size: 11px;
+                                                color: white;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
                                             }
 
                                             TouchArea {
@@ -974,21 +1071,22 @@ export component MainWindow inherits Window {
                                             border-radius: 6px;
                                             background: Theme.danger;
 
-                                            HorizontalLayout {
+                                            Image {
+                                                source: Icons.square;
+                                                colorize: white;
+                                                x: 7px;
+                                                y: (parent.height - 11px) / 2;
+                                                width: 11px;
+                                                height: 11px;
+                                            }
+                                            Text {
                                                 width: parent.width;
                                                 height: parent.height;
-                                                spacing: 4px;
-                                                alignment: center;
-                                                Image {
-                                                    source: Icons.square;
-                                                    width: 11px;
-                                                    height: 11px;
-                                                }
-                                                Text {
-                                                    text: I18n.vib-stop;
-                                                    font-size: 11px;
-                                                    color: white;
-                                                }
+                                                text: I18n.vib-stop;
+                                                font-size: 11px;
+                                                color: white;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
                                             }
 
                                             TouchArea {
@@ -1110,21 +1208,22 @@ export component MainWindow inherits Window {
                             border-radius: 8px;
                             background: Theme.surface2;
 
-                            HorizontalLayout {
+                            Image {
+                                source: Icons.trash;
+                                colorize: Theme.text;
+                                x: 12px;
+                                y: (parent.height - 13px) / 2;
+                                width: 13px;
+                                height: 13px;
+                            }
+                            Text {
                                 width: parent.width;
                                 height: parent.height;
-                                spacing: 5px;
-                                alignment: center;
-                                Image {
-                                    source: Icons.trash;
-                                    width: 13px;
-                                    height: 13px;
-                                }
-                                Text {
-                                    text: I18n.clear-history;
-                                    font-size: 13px;
-                                    color: Theme.text;
-                                }
+                                text: I18n.clear-history;
+                                font-size: 13px;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
                             }
 
                             TouchArea {
@@ -1138,21 +1237,22 @@ export component MainWindow inherits Window {
                             border-radius: 8px;
                             background: record-log ? Theme.success : Theme.surface2;
 
-                            HorizontalLayout {
+                            Image {
+                                source: record-log ? Icons.circle-on : Icons.circle-off;
+                                colorize: record-log ? white : Theme.text2;
+                                x: 12px;
+                                y: (parent.height - 12px) / 2;
+                                width: 12px;
+                                height: 12px;
+                            }
+                            Text {
                                 width: parent.width;
                                 height: parent.height;
-                                spacing: 6px;
-                                alignment: center;
-                                Image {
-                                    source: record-log ? Icons.circle-on : Icons.circle-off;
-                                    width: 12px;
-                                    height: 12px;
-                                }
-                                Text {
-                                    text: record-log ? I18n.record-on : I18n.record-off;
-                                    font-size: 13px;
-                                    color: Theme.text;
-                                }
+                                text: record-log ? I18n.record-on : I18n.record-off;
+                                font-size: 13px;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
                             }
 
                             TouchArea {
@@ -1238,6 +1338,23 @@ export component MainWindow inherits Window {
                 }
             }
 
+            HorizontalLayout {
+                height: 32px;
+                spacing: 8px;
+                Text {
+                    text: I18n.set-trail-points;
+                    width: 66px;
+                    font-size: 13px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                for count in [12, 24, 36, 60, 120]: SegButton {
+                    label: "" + count;
+                    checked: trail-points == count;
+                    clicked => { trail-points = count; set-trail-points(count); }
+                }
+            }
+
             Text {
                 text: I18n.set-inner-dz + Math.round(inner-deadzone * 100) / 100;
                 font-size: 13px;
@@ -1260,7 +1377,7 @@ export component MainWindow inherits Window {
             }
             ThemeSlider {
                 minimum: 0.5;
-                maximum: 2.0;
+                maximum: 1.0;
                 value: outer-deadzone;
                 changed(v) => {
                     outer-deadzone = v;
@@ -1311,4 +1428,3 @@ export component MainWindow inherits Window {
         }
     }
     }
-

@@ -65,6 +65,8 @@ pub struct XInputBackend {
     virtual_connected: bool,
     #[cfg(feature = "debug_virtual_pad")]
     virtual_step: i32,
+    #[cfg(feature = "debug_virtual_pad")]
+    virtual_button_step: i64,
 }
 
 impl XInputBackend {
@@ -84,6 +86,8 @@ impl XInputBackend {
             virtual_connected: false,
             #[cfg(feature = "debug_virtual_pad")]
             virtual_step: i32::MIN,
+            #[cfg(feature = "debug_virtual_pad")]
+            virtual_button_step: i64::MIN,
         })
     }
 
@@ -237,13 +241,13 @@ impl XInputBackend {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
-        let angle = t * 2.0 * PI / 5.0; // 5 秒一圈
+        let angle = (t * 2.0 * PI / 5.0).rem_euclid(2.0 * PI); // 5 秒一圈
         let radius = 0.8;
         let lx = (angle.cos() * radius) as f32;
         let ly = (angle.sin() * radius) as f32;
 
-        // 圆形轨迹：每 10° 触发一组事件（约 125 事件/秒 @ 1ms poll）
-        let step = (angle / (PI / 18.0)) as i32;
+        // 圆形轨迹：每 1° 触发一组 X/Y 事件（5 秒一圈约 144 个轴事件/秒）。
+        let step = (angle / (PI / 180.0)) as i32;
         if step != self.virtual_step {
             self.virtual_step = step;
             out.push(BackendEvent::AxisChanged {
@@ -258,7 +262,12 @@ impl XInputBackend {
             });
         }
 
-        // 随机按钮（2% 概率触发变化）
+        // 按钮仅按 200ms 节拍模拟；避免每次后端轮询都制造大量无意义重绘。
+        let button_step = (t * 5.0) as i64;
+        if button_step == self.virtual_button_step {
+            return;
+        }
+        self.virtual_button_step = button_step;
         let mut rng = rand::thread_rng();
         let buttons = [
             ButtonIdx::A,
@@ -277,7 +286,7 @@ impl XInputBackend {
             ButtonIdx::DPadRight,
         ];
         for button in buttons {
-            if rng.gen_bool(0.02) {
+            if rng.gen_bool(0.08) {
                 let pressed = rng.gen_bool(0.5);
                 out.push(BackendEvent::ButtonChanged {
                     device: VDEV,
