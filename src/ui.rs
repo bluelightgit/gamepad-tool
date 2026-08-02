@@ -456,7 +456,11 @@ impl UiState {
             self.last_input_refresh = now;
         }
 
-        if self.last_history_revision != Some(entry.history_revision)
+        if !window.get_show_trail() {
+            // 关闭显示时不再读取历史并逐行更新模型；切回时由回调置空 revision，
+            // 下一次刷新会一次性同步当前选定数量的最新点。
+            self.last_history_revision = Some(entry.history_revision);
+        } else if self.last_history_revision != Some(entry.history_revision)
             && now.duration_since(self.last_trail_refresh) >= UI_TRAIL_INTERVAL
         {
             // 模型长度由设置值决定；常规刷新只更新已有行，避免每帧重建模型。
@@ -623,6 +627,9 @@ impl MainWindowController {
             .set_log_size(state.config.gamepad.history_size as i32);
         self.window
             .set_trail_points(state.config.ui.trail_points.min(MAX_TRAIL_DOTS) as i32);
+        self.window.set_show_trail(state.config.ui.show_trail);
+        self.window
+            .set_show_shape_area(state.config.ui.show_shape_area);
         self.window
             .set_inner_deadzone(state.config.gamepad.deadzone_inner);
         self.window
@@ -726,6 +733,33 @@ impl MainWindowController {
                 resize_trail_model(&s.left_trail_model, trail_points);
                 resize_trail_model(&s.right_trail_model, trail_points);
                 s.last_history_revision = None;
+                s.persist();
+            }
+        });
+        self.window.on_set_show_trail({
+            let state = state.clone();
+            move |enabled| {
+                let mut s = state.borrow_mut();
+                if s.config.ui.show_trail == enabled {
+                    return;
+                }
+                s.config.ui.show_trail = enabled;
+                if !enabled {
+                    clear_trail_model(&s.left_trail_model);
+                    clear_trail_model(&s.right_trail_model);
+                }
+                s.last_history_revision = None;
+                s.persist();
+            }
+        });
+        self.window.on_set_show_shape_area({
+            let state = state.clone();
+            move |enabled| {
+                let mut s = state.borrow_mut();
+                if s.config.ui.show_shape_area == enabled {
+                    return;
+                }
+                s.config.ui.show_shape_area = enabled;
                 s.persist();
             }
         });
@@ -1137,6 +1171,8 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     i18n.set_set_frame_rate(t("帧率", "Frame Rate"));
     i18n.set_set_log_size(t("日志大小", "Log Size"));
     i18n.set_set_trail_points(t("轨迹点数: ", "Trail Points: "));
+    i18n.set_toggle_shape_area(t("扇区", "Area"));
+    i18n.set_toggle_trail(t("轨迹", "Trail"));
     i18n.set_set_inner_dz(t("内死区: ", "Inner Deadzone: "));
     i18n.set_set_outer_dz(t("外死区: ", "Outer Deadzone: "));
     i18n.set_set_language(t("语言 / Language", "语言 / Language"));
