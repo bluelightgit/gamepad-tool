@@ -1,4 +1,4 @@
-# Slint Gamepad Tool - 高性能原生游戏手柄测试工具
+# Gamepad Tool - 高性能原生游戏手柄测试工具
 
 一个使用 **Slint 1.14.1** 和 **Rust** 构建的高性能原生游戏手柄测试应用，专为解决Webview性能瓶颈而设计。
 
@@ -50,7 +50,7 @@ Slint UI (Rust) ↔ Hardware Layer (Rust) ↔ Windows XInput
 ## 📦 项目结构
 
 ```
-slint-gamepad-tool/
+gamepad-tool/
 ├── Cargo.toml                 # 项目配置
 ├── build.rs                   # Slint构建脚本
 ├── src/
@@ -77,7 +77,7 @@ slint-gamepad-tool/
 ```bash
 # 克隆项目
 git clone <repository-url>
-cd slint-gamepad-tool
+cd gamepad-tool
 
 # 构建项目
 cargo build --release
@@ -87,7 +87,7 @@ cargo run --release
 ```
 
 GitHub Release 提供可直接运行的 Windows `.exe`，不需要解压。发布版默认不显示终端；
-需要查看运行日志时可使用 `slint-gamepad-tool.exe --verbose`，程序会打开日志窗口。
+需要查看运行日志时可使用 `gamepad-tool.exe --verbose`，程序会打开日志窗口。
 
 ### 开发模式
 
@@ -173,7 +173,7 @@ button_size = 32
 ### 基准测试结果
 
 ```
-=== Slint Gamepad Tool 性能基准测试报告 ===
+=== Gamepad Tool 性能基准测试报告 ===
 
 测试结果摘要: 5/5 项测试通过
 
@@ -286,6 +286,6 @@ impl GamepadAPI {
 
 ---
 
-**版本**: 1.0.0 Slint Edition  
+**版本**: 1.0.0
 **构建日期**: 2025-11-06  
 **技术栈**: Slint 1.14.1 + Rust + Windows.rs 0.61.2

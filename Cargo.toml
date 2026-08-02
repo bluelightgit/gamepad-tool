@@ -1,5 +1,5 @@
 [package]
-name = "slint-gamepad-tool"
+name = "gamepad-tool"
 version = "1.0.0"
 edition = "2021"
 authors = ["Gamepad Tool Team"]

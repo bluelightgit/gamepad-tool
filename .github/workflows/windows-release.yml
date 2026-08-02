@@ -29,8 +29,8 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           $tag = $env:TAG_NAME
-          $assetName = "slint-gamepad-tool-$tag-windows-x86_64.exe"
-          Copy-Item "target\release\slint-gamepad-tool.exe" -Destination $assetName
+          $assetName = "gamepad-tool-$tag-windows-x86_64.exe"
+          Copy-Item "target\release\gamepad-tool.exe" -Destination $assetName
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
@@ -39,4 +39,4 @@ jobs:
           name: ${{ github.ref_name }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: slint-gamepad-tool-${{ github.ref_name }}-windows-x86_64.exe
+          files: gamepad-tool-${{ github.ref_name }}-windows-x86_64.exe

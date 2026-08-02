@@ -841,7 +841,7 @@ impl MainWindowController {
 
     /// 主循环：运行 Slint 事件循环
     pub fn run_with_tool(&mut self) -> Result<()> {
-        info!("Slint Gamepad Tool 启动...");
+        info!("Gamepad Tool 启动...");
 
         // 移动 manager 进共享状态
         let state = Rc::new(RefCell::new(UiState::new(

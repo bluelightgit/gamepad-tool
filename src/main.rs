@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-//! Slint Gamepad Tool - 高性能原生游戏手柄测试工具
+//! Gamepad Tool - 高性能原生游戏手柄测试工具
 //!
 //! 启动流程：
 //! 1. 解析命令行（--backend 运行时切换 gilrs/xinput）
@@ -14,15 +14,15 @@ use log::{info, warn};
 use std::error::Error;
 use std::sync::{Arc, RwLock};
 
-use slint_gamepad_tool::backend::{create_backend, BackendKind, InputBackend};
-use slint_gamepad_tool::gamepad::GamepadManager;
-use slint_gamepad_tool::types::BackendEvent;
-use slint_gamepad_tool::ui::MainWindowController;
-use slint_gamepad_tool::GamepadTool;
+use gamepad_tool::backend::{create_backend, BackendKind, InputBackend};
+use gamepad_tool::gamepad::GamepadManager;
+use gamepad_tool::types::BackendEvent;
+use gamepad_tool::ui::MainWindowController;
+use gamepad_tool::GamepadTool;
 
 /// 命令行参数
 #[derive(Parser, Debug)]
-#[command(name = "slint-gamepad-tool")]
+#[command(name = "gamepad-tool")]
 #[command(about = "高性能原生游戏手柄测试工具")]
 struct Args {
     /// 启动时窗口宽度
@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let env = Env::default().filter_or("RUST_LOG", default_filter);
     Builder::from_env(env).format_timestamp_millis().init();
 
-    info!("启动 Slint Gamepad Tool v{}", slint_gamepad_tool::VERSION);
+    info!("启动 Gamepad Tool v{}", gamepad_tool::VERSION);
 
     if args.verbose {
         info!("命令行参数: {:?}", args);
