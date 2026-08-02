@@ -1,0 +1,32 @@
+[window]
+width = 1000
+height = 840
+min_width = 600
+min_height = 500
+resizable = true
+center_on_screen = true
+
+[gamepad]
+max_controllers = 4
+poll_interval_ms = 8
+enable_analog_triggers = true
+deadzone_inner = 0.0
+deadzone_outer = 1.0
+history_size = 8000
+backend = "wgi"
+
+[performance]
+target_fps = 180
+enable_vsync = true
+history_update_throttle_ms = 16
+memory_limit_mb = 100
+
+[ui]
+theme = "light"
+language = "en"
+show_fps_counter = true
+show_memory_usage = false
+enable_animations = true
+button_size = 32
+joystick_size = 120
+trail_points = 12

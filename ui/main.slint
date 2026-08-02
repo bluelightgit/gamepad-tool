@@ -1,0 +1,1460 @@
+// Slint Gamepad Tool - 主界面
+// 仿照原 Tauri 前端（RefactoredGamepadTestPage.vue）的布局与交互：
+// 手柄卡片行 / 摇杆可视化(轨迹+死区) / 16 按钮网格 / 6 项性能统计 / 设置面板
+
+// ---------- 数据结构 ----------
+
+export struct ButtonStateData {
+    is-pressed: bool,
+    value: float,
+    label: string,
+}
+
+export struct JoystickPosition {
+    x: float,
+    y: float,
+}
+
+export struct HistoryPoint {
+    x: float,
+    y: float,
+    // 固定长度 trail 的占位标记：无效点（超出有效点数）不渲染，
+    // 避免 for 循环元素增删触发 slint 布局变化（会导致最大化窗口被还原，issue #2904）
+    valid: bool,
+}
+
+export struct GamepadInfo {
+    id: int,
+    name: string,
+    is-connected: bool,
+    battery-level: int,
+    wireless: bool,
+    charging: bool,
+}
+
+export struct PerformanceData {
+    fps: float,
+    memory-mb: float,
+    rate-avg: float,
+    rate-min: float,
+    rate-max: float,
+    avg-interval-ms: float,
+    error-l: float,
+    error-r: float,
+    sample-hz: float,
+    drop-rate: float,
+    coverage-l: float,
+    coverage-r: float,
+    circle-samples-l: int,
+    circle-samples-r: int,
+}
+
+// ---------- 主题（可切换；Rust 侧按配置写入颜色集） ----------
+
+export global Theme {
+    in-out property <bool> is-dark: true;
+    in-out property <color> primary: #2563eb;
+    in-out property <color> success: #10b981;
+    in-out property <color> warning: #f59e0b;
+    in-out property <color> danger: #ef4444;
+    in-out property <color> background: #1e1e1e;
+    in-out property <color> surface: #2d2d2d;
+    in-out property <color> surface2: #3d3d3d;
+    in-out property <color> text: #ffffff;
+    in-out property <color> text2: #94a3b8;
+    in-out property <color> border: #555555;
+}
+
+// ---------- 图标（lucide svg；Rust 侧 apply_icons 按主题色生成 image） ----------
+
+export global Icons {
+    in-out property <image> gamepad;
+    in-out property <image> settings;
+    in-out property <image> trash;
+    in-out property <image> zap;
+    in-out property <image> square;
+    in-out property <image> circle-on;
+    in-out property <image> circle-off;
+    in-out property <image> wifi;
+    in-out property <image> plug;
+    in-out property <image> moon;
+    in-out property <image> sun;
+    in-out property <image> battery;
+    in-out property <image> check;
+}
+
+// ---------- 界面文案（i18n；Rust 侧按语言填充） ----------
+
+export global I18n {
+    in-out property <string> app-title: "Gamepad Tool";
+    in-out property <string> init-banner: "正在初始化手柄系统...";
+    in-out property <string> no-gamepad-banner: "未检测到手柄 - 请连接手柄，或检查输入后端";
+    in-out property <string> gamepad-id: "手柄";
+    in-out property <string> wireless: "无线";
+    in-out property <string> wired: "有线";
+    in-out property <string> vib-title: "震动测试";
+    in-out property <string> vib-unsupported: "当前设备/后端不支持震动";
+    in-out property <string> vib-left: "左马达";
+    in-out property <string> vib-right: "右马达";
+    in-out property <string> vib-trigger: "扳机马达";
+    in-out property <string> vib-test: "测试 1 秒";
+    in-out property <string> vib-stop: "停止";
+    in-out property <string> stat-rate-avg: "轮询率 (Avg)";
+    in-out property <string> stat-rate-min: "轮询率 (Min)";
+    in-out property <string> stat-rate-max: "轮询率 (Max)";
+    in-out property <string> stat-interval: "平均间隔";
+    in-out property <string> stat-circle-l: "圆度误差 L";
+    in-out property <string> stat-circle-r: "圆度误差 R";
+    in-out property <string> stat-data-rate: "数据率";
+    in-out property <string> stat-coverage: "覆盖 L/R";
+    in-out property <string> stat-drop: "丢帧率";
+    in-out property <string> stat-samples-l: "圆度样本 L";
+    in-out property <string> stat-samples-r: "圆度样本 R";
+    in-out property <string> clear-history: "清空历史";
+    in-out property <string> record-on: "记录中";
+    in-out property <string> record-off: "暂停记录";
+    in-out property <string> set-backend: "输入后端（切换后自动重启采集）";
+    in-out property <string> set-frame-rate: "帧率";
+    in-out property <string> set-log-size: "日志大小";
+    in-out property <string> set-trail-points: "轨迹点数";
+    in-out property <string> set-inner-dz: "内死区: ";
+    in-out property <string> set-outer-dz: "外死区: ";
+    in-out property <string> set-record: "记录日志";
+    in-out property <string> set-language: "语言 / Language";
+    in-out property <string> set-theme: "主题";
+    in-out property <string> theme-dark: "暗色";
+    in-out property <string> theme-light: "亮色";
+    in-out property <string> lang-zh: "中文";
+    in-out property <string> lang-en: "English";
+    in-out property <string> btn-wgi: "WGI";
+    in-out property <string> btn-gilrs: "SDL";
+    in-out property <string> btn-xinput: "XInput";
+}
+
+// ---------- 通用组件 ----------
+
+component Card inherits Rectangle {
+    background: Theme.surface;
+    border-radius: 8px;
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 8px;
+
+        @children
+    }
+}
+
+// 手柄按键（带模拟量进度条；在 GridLayout 中横向/纵向均拉伸填满）
+component PadButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> is-pressed: false;
+    in property <float> value: 0.0;
+
+    min-width: 48px;
+    min-height: 36px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    border-radius: 7px;
+    background: is-pressed ? Theme.primary : Theme.surface2;
+    border-width: 1.5px;
+    border-color: is-pressed ? Theme.primary.brighter(50%) : Theme.border;
+    clip: true;
+
+    animate background, border-color { duration: 60ms; }
+
+    // 模拟量进度条（LT/RT 等）
+    Rectangle {
+        x: 0;
+        y: parent.height - parent.height * value;
+        width: parent.width;
+        height: parent.height * value;
+        background: is-pressed ? Theme.success.transparentize(35%) : Theme.warning.transparentize(60%);
+    }
+
+    Text {
+        text: label;
+        font-size: 12px;
+        font-weight: 700;
+        color: is-pressed ? white : Theme.text2;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// 状态横幅
+component StatusBanner inherits Rectangle {
+    in property <string> status-text: "";
+    in property <color> status-color: Theme.surface2;
+    in property <color> status-text-color: white;
+
+    min-height: 40px;
+    border-radius: 8px;
+    background: status-color;
+
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: status-text;
+        font-size: 14px;
+        wrap: word-wrap;
+        color: status-text-color;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// 摇杆可视化：轨迹 + 死区圈 + 十字线 + 读数
+// 坐标区固定表示 [-1, 1] × [-1, 1]，窗口缩放时保持正方形。
+component JoystickVisualizer inherits Rectangle {
+    in property <JoystickPosition> position: { x: 0, y: 0 };
+    in property <[HistoryPoint]> trail: [];
+    in property <string> shape-blue: "";
+    in property <string> shape-green: "";
+    in property <string> shape-red: "";
+    in property <string> shape-blue-area: "";
+    in property <string> shape-green-area: "";
+    in property <string> shape-red-area: "";
+    in property <float> inner-deadzone: 0.05;
+    in property <float> outer-deadzone: 1.0;
+    property <float> display-radius: 1.0;
+
+    // 绝对定位结构：正方形直接基于 root 尺寸计算。
+    plot := Rectangle {
+        property <float> current-end-x: 500 + position.x / display-radius * 500;
+        property <float> current-end-y: 500 - position.y / display-radius * 500;
+        x: (parent.width - Math.min(parent.width, parent.height - 24px)) / 2;
+        y: (parent.height - 24px - Math.min(parent.width, parent.height - 24px)) / 2;
+        width: Math.min(parent.width, parent.height - 24px);
+        height: Math.min(parent.width, parent.height - 24px);
+        border-radius: 6px;
+        background: Theme.surface2;
+        border-width: 2px;
+        border-color: Theme.border;
+
+        // 网格背景（4x4）
+        for i in [1, 2, 3]: Rectangle {
+            x: parent.width * i / 4;
+            width: 1px;
+            height: parent.height;
+            background: Theme.border.transparentize(70%);
+        }
+        for i in [1, 2, 3]: Rectangle {
+            y: parent.height * i / 4;
+            width: parent.width;
+            height: 1px;
+            background: Theme.border.transparentize(70%);
+        }
+
+        // 中心十字线
+        Rectangle {
+            x: parent.width / 2 - 0.5px;
+            width: 1px;
+            height: parent.height;
+            background: Theme.text2.transparentize(60%);
+        }
+        Rectangle {
+            y: parent.height / 2 - 0.5px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.text2.transparentize(60%);
+        }
+
+        // 内死区圈
+        Rectangle {
+            x: parent.width / 2 - parent.width * inner-deadzone / display-radius / 2;
+            y: parent.height / 2 - parent.height * inner-deadzone / display-radius / 2;
+            width: parent.width * inner-deadzone / display-radius;
+            height: parent.height * inner-deadzone / display-radius;
+            border-radius: parent.width * inner-deadzone / display-radius / 2;
+            border-width: 1px;
+            border-color: Theme.warning.transparentize(50%);
+        }
+
+        // 外死区圈（上限）
+        Rectangle {
+            x: parent.width / 2 - parent.width * Math.min(outer-deadzone, display-radius) / display-radius / 2;
+            y: parent.height / 2 - parent.height * Math.min(outer-deadzone, display-radius) / display-radius / 2;
+            width: parent.width * Math.min(outer-deadzone, display-radius) / display-radius;
+            height: parent.height * Math.min(outer-deadzone, display-radius) / display-radius;
+            border-radius: parent.width * Math.min(outer-deadzone, display-radius) / display-radius / 2;
+            border-width: 1px;
+            border-color: Theme.danger.transparentize(60%);
+        }
+
+        // 每个角度桶用自身状态色透明覆盖，帮助观察外部死区的形状和范围。
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: shape-blue-area;
+            fill: #3b82f6.transparentize(88%);
+        }
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: shape-green-area;
+            fill: #10b981.transparentize(88%);
+        }
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: shape-red-area;
+            fill: #ef4444.transparentize(88%);
+        }
+
+        // 72 个角度桶组成外轮廓：蓝=圆内、绿=圆上、红=圆外。
+        for data in [
+            { commands: shape-blue, color: #3b82f6 },
+            { commands: shape-green, color: #10b981 },
+            { commands: shape-red, color: #ef4444 },
+        ]: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: data.commands;
+            fill: transparent;
+            stroke: data.color;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            anti-alias: true;
+        }
+
+        // 历史轨迹点（越旧越透明；Rust 侧已做"越老越稀疏"采样）
+        for t[index] in trail: Rectangle {
+            visible: t.valid;
+            x: parent.width / 2 + t.x / display-radius * parent.width / 2 - 1.5px;
+            y: parent.height / 2 - t.y / display-radius * parent.height / 2 - 1.5px;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.success.transparentize(88% - 58% * index / Math.max(trail.length - 1, 1));
+        }
+
+        // 中心到当前摇杆位置的方向线。
+        current-line := Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fill: transparent;
+            stroke: Theme.text.transparentize(55%);
+            stroke-width: 1.5px;
+            stroke-line-cap: round;
+            anti-alias: true;
+
+            MoveTo {
+                x: 500;
+                y: 500;
+            }
+            LineTo {
+                x: plot.current-end-x;
+                y: plot.current-end-y;
+            }
+        }
+
+        // 当前位置指示器
+        Rectangle {
+            x: parent.width / 2 + position.x / display-radius * parent.width / 2 - 7px;
+            y: parent.height / 2 - position.y / display-radius * parent.height / 2 - 7px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: Theme.success;
+            border-width: 2px;
+            border-color: Theme.text;
+        }
+    }
+
+    // X/Y 读数（绝对定位底部）
+    HorizontalLayout {
+        y: parent.height - 22px;
+        width: parent.width;
+        height: 22px;
+        alignment: center;
+        spacing: 18px;
+
+        Text {
+            text: "X: " + Math.round(position.x * 1000) / 1000;
+            font-size: 12px;
+            color: Theme.text2;
+        }
+        Text {
+            text: "Y: " + Math.round(position.y * 1000) / 1000;
+            font-size: 12px;
+            color: Theme.text2;
+        }
+    }
+}
+
+component StatCard inherits Rectangle {
+    in property <string> label: "";
+    in property <string> value: "--";
+    in property <color> value-color: Theme.success;
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 88px;
+    background: Theme.surface2;
+    border-radius: 7px;
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 1px;
+        alignment: center;
+
+        Text {
+            text: label;
+            font-size: 11px;
+            color: Theme.text2;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: value;
+            font-size: 14px;
+            font-weight: 700;
+            color: value-color;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// ---------- 主窗口 ----------
+
+// ---- 设置面板自绘控件（std-widgets 颜色跟随系统 palette，亮色主题下白字白底看不清；
+//      自绘控件全部用 Theme 颜色，明暗主题均清晰）----
+
+// 分段按钮（后端/帧率/日志/主题/语言 选项）
+component SegButton {
+    in property <string> label: "";
+    in property <bool> checked: false;
+    in property <image> icon: @image-url("");
+    callback clicked;
+    Rectangle {
+        background: root.checked ? Theme.primary : touch.has-hover ? Theme.border : Theme.surface2;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: root.checked ? Theme.primary : Theme.border;
+        height: 36px;
+        horizontal-stretch: 1;
+
+        touch := TouchArea {
+            clicked => { root.clicked(); }
+
+            if root.icon.width > 0: Image {
+                source: root.icon;
+                colorize: root.checked ? white : Theme.text2;
+                x: 10px;
+                y: (parent.height - 14px) / 2;
+                width: 14px;
+                height: 14px;
+            }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.label;
+                font-size: 13px;
+                color: root.checked ? white : Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+    }
+}
+
+// 滑动条（轨道 + 填充 + 拇指，拖动与点击均可设置值）
+component ThemeSlider {
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 1.0;
+    in-out property <float> value: 0.0;
+    in property <bool> interactive: true;
+    callback changed(float);
+    height: 32px;
+    horizontal-stretch: 1;
+
+    TouchArea {
+        property <float> fraction: (root.value - root.minimum) / (root.maximum - root.minimum);
+
+        // 轨道底
+        Rectangle {
+            x: 9px;
+            y: (parent.height - 4px) / 2;
+            height: 4px;
+            width: parent.width - 18px;
+            border-radius: 2px;
+            background: root.interactive ? Theme.border : Theme.border.transparentize(35%);
+        }
+        // 已填充部分（右侧浅色看不清 → 用 primary 高亮）
+        Rectangle {
+            x: 9px;
+            y: (parent.height - 4px) / 2;
+            height: 4px;
+            width: (parent.width - 18px) * parent.fraction;
+            border-radius: 2px;
+            background: root.interactive ? Theme.primary : Theme.border.transparentize(25%);
+        }
+        // 拇指
+        Rectangle {
+            x: (parent.width - 18px) * parent.fraction;
+            y: (parent.height - 18px) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: root.interactive ? Theme.surface : Theme.surface2;
+            border-width: 2px;
+            border-color: root.interactive ? Theme.primary : Theme.border;
+        }
+
+        enabled: root.interactive;
+        clicked => {
+            let f = Math.min(Math.max((self.mouse_x - 9px) / (parent.width - 18px), 0.0), 1.0);
+            root.value = root.minimum + f * (root.maximum - root.minimum);
+            root.changed(root.value);
+        }
+        moved => {
+            if self.pressed {
+                let f = Math.min(Math.max((self.mouse_x - 9px) / (parent.width - 18px), 0.0), 1.0);
+                root.value = root.minimum + f * (root.maximum - root.minimum);
+                root.changed(root.value);
+            }
+        }
+    }
+}
+
+// 复选（记录日志）
+component ThemeCheckBox {
+    in property <string> label: "";
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+    height: 32px;
+
+    TouchArea {
+        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
+
+        Rectangle {
+            y: (parent.height - 16px) / 2;
+            width: 16px;
+            height: 16px;
+            border-radius: 4px;
+            background: root.checked ? Theme.primary : Theme.surface2;
+            border-width: 1px;
+            border-color: root.checked ? Theme.primary : Theme.border;
+        }
+        if root.checked: Image {
+            y: (parent.height - 14px) / 2;
+            x: 1px;
+            width: 14px;
+            height: 14px;
+            source: Icons.check;
+            colorize: white;
+        }
+        Text {
+            x: 22px;
+            width: parent.width - 22px;
+            height: 100%;
+            vertical-alignment: center;
+            text: root.label;
+            color: Theme.text;
+            font-size: 13px;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: I18n.app-title;
+    // 使用编译期嵌入的透明位图；Windows 标题栏/任务栏无法稳定使用运行时 SVG 图像。
+    icon: @image-url("../assets/app-icon.png");
+    preferred-width: 980px;
+    preferred-height: 720px;
+    // 窗口最小尺寸：防止 slint 把窗口 shrink 到内容宽度（内容比窗口窄时窗口会被锁在内容宽）
+    min-width: 760px;
+    min-height: 620px;
+    // std-widgets（Button/Slider/CheckBox）跟随自绘主题的明暗（Rust 侧 Palette.color-scheme）
+    background: Theme.background;
+
+    // ---- 数据属性 ----
+    in-out property <[GamepadInfo]> gamepads: [];
+    in-out property <int> active-gamepad-id: 0;
+    in-out property <JoystickPosition> left-stick: { x: 0.0, y: 0.0 };
+    in-out property <JoystickPosition> right-stick: { x: 0.0, y: 0.0 };
+    in-out property <[HistoryPoint]> left-trail: [];
+    in-out property <[HistoryPoint]> right-trail: [];
+    in-out property <string> left-shape-blue: "";
+    in-out property <string> left-shape-green: "";
+    in-out property <string> left-shape-red: "";
+    in-out property <string> left-shape-blue-area: "";
+    in-out property <string> left-shape-green-area: "";
+    in-out property <string> left-shape-red-area: "";
+    in-out property <string> right-shape-blue: "";
+    in-out property <string> right-shape-green: "";
+    in-out property <string> right-shape-red: "";
+    in-out property <string> right-shape-blue-area: "";
+    in-out property <string> right-shape-green-area: "";
+    in-out property <string> right-shape-red-area: "";
+
+    in-out property <[ButtonStateData]> buttons: [
+        { label: "A", is-pressed: false, value: 0 }, { label: "B", is-pressed: false, value: 0 },
+        { label: "X", is-pressed: false, value: 0 }, { label: "Y", is-pressed: false, value: 0 },
+        { label: "LB", is-pressed: false, value: 0 }, { label: "RB", is-pressed: false, value: 0 },
+        { label: "Back", is-pressed: false, value: 0 }, { label: "Start", is-pressed: false, value: 0 },
+        { label: "L3", is-pressed: false, value: 0 }, { label: "R3", is-pressed: false, value: 0 },
+        { label: "↑", is-pressed: false, value: 0 }, { label: "↓", is-pressed: false, value: 0 },
+        { label: "←", is-pressed: false, value: 0 }, { label: "→", is-pressed: false, value: 0 },
+        { label: "LT", is-pressed: false, value: 0 }, { label: "RT", is-pressed: false, value: 0 },
+    ];
+
+    in-out property <PerformanceData> performance: {
+        fps: 0.0, memory-mb: 0.0, rate-avg: 0.0, rate-min: 0.0, rate-max: 0.0,
+        avg-interval-ms: 0.0, error-l: -1.0, error-r: -1.0, sample-hz: 0.0, drop-rate: -1.0,
+        coverage-l: 0.0, coverage-r: 0.0, circle-samples-l: 0, circle-samples-r: 0,
+    };
+
+    in-out property <bool> is-initializing: true;
+    in-out property <bool> has-error: false;
+    in-out property <string> error-message: "";
+    in-out property <bool> has-gamepad: false;
+    in-out property <string> backend-name: "";
+
+    // 设置（P3 完善；此处已接线回调）
+    in-out property <int> frame-rate: 120;
+    in-out property <int> log-size: 2000;
+    in-out property <int> trail-points: 36;
+    in-out property <float> inner-deadzone: 0.05;
+    in-out property <float> outer-deadzone: 1.0;
+    in-out property <bool> record-log: false;
+    in-out property <bool> settings-open: false;
+    in-out property <bool> theme-is-dark: true;
+    in-out property <string> language: "zh";
+
+    // 震动测试
+    in-out property <string> vibration-cap-text: "";
+    in-out property <bool> vib-left: false;
+    in-out property <bool> vib-right: false;
+    in-out property <bool> vib-trigger: false;
+    in-out property <float> vib-left-value: 0.0;
+    in-out property <float> vib-right-value: 0.0;
+    in-out property <float> vib-trigger-value: 0.0;
+
+
+    // ---- 回调 ----
+    callback switch-gamepad(int);
+    callback clear-history();
+    callback switch-backend(string);
+    callback set-frame-rate(int);
+    callback set-log-size(int);
+    callback set-trail-points(int);
+    callback set-inner-deadzone(float);
+    callback set-outer-deadzone(float);
+    callback toggle-record-log(bool);
+    callback set-vibration(float, float, float);
+    callback vibration-test();
+    callback vibration-stop();
+    callback set-theme(string);
+    callback set-language(string);
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+        // 顶部工具栏
+        Rectangle {
+            height: 46px;
+            horizontal-stretch: 1;
+            background: Theme.primary;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 46px;
+                    // 标题组只占自身内容宽度，避免被布局当作可伸缩区域而居中。
+                    horizontal-stretch: 0;
+                    alignment: start;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 8px;
+                        border-width: 2px;
+                        border-color: white.transparentize(12%);
+
+                        Image {
+                            source: Icons.gamepad;
+                            colorize: white;
+                            width: 18px;
+                            height: 18px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                    Text {
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        text: I18n.app-title;
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: white;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                Text {
+                    text: "FPS " + Math.round(performance.fps);
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: white;
+                    vertical-alignment: center;
+                }
+
+    // 设置按钮（hover 才显示背景；外层容器与工具栏等高，按钮绝对居中）
+    Rectangle {
+        width: 46px;
+        height: 46px;
+
+        Rectangle {
+            width: 42px;
+            height: 42px;
+            x: (parent.width - 42px) / 2;
+            y: (parent.height - 42px) / 2;
+
+            TouchArea {
+                // 背景圆（TouchArea 的 has_hover 驱动，仅 hover 时显示）
+                Rectangle {
+                    width: 80%;
+                    height: 80%;
+                    border-radius: 21px;
+                    background: parent.has_hover ? Theme.text.transparentize(75%) : transparent;
+                }
+
+                Image {
+                    source: Icons.settings;
+                    colorize: white;
+                    width: 22px;
+                    height: 22px;
+                    x: (parent.width - 22px) / 2;
+                    y: (parent.height - 22px) / 2;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                clicked => { settings-popup.show(); }
+            }
+        }
+    }
+            }
+        }
+
+        // 状态横幅
+        if is-initializing: StatusBanner {
+            status-text: I18n.init-banner;
+            status-color: Theme.surface2;
+        }
+        if has-error: StatusBanner {
+            status-text: error-message;
+            status-color: Theme.danger;
+        }
+        // 不用 ScrollView：其视口不随窗口拉伸（内容宽度 = preferred），
+        // 会导致摇杆区宽固定、窗口缩放无响应；直接铺满窗口宽
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
+            horizontal-stretch: 1;
+
+                // 手柄选择卡片行
+                Card {
+
+                    if !has-gamepad && !is-initializing && !has-error: Rectangle {
+                        height: 64px;
+                        horizontal-stretch: 1;
+                        border-radius: 7px;
+                        background: Theme.warning.transparentize(78%);
+                        border-width: 1px;
+                        border-color: Theme.warning.transparentize(42%);
+
+                        Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            text: I18n.no-gamepad-banner;
+                            font-size: 13px;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if has-gamepad: HorizontalLayout {
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+                        alignment: start;
+
+                        for gamepad[index] in gamepads: Rectangle {
+                            preferred-width: 165px;
+                            min-width: 165px;
+                            horizontal-stretch: 0;
+                            height: 64px;
+                            border-radius: 7px;
+                            background: gamepad.is-connected ?
+                                (active-gamepad-id == gamepad.id ? Theme.primary : Theme.surface2) :
+                                Theme.surface2.transparentize(40%);
+                            border-width: 2px;
+                            border-color: active-gamepad-id == gamepad.id ? Theme.primary.brighter(30%) : Theme.border;
+
+                            VerticalLayout {
+                                padding: 6px;
+                                spacing: 2px;
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Rectangle {
+                                        width: 9px;
+                                        height: 9px;
+                                        border-radius: 5px;
+                                        background: gamepad.is-connected ? Theme.success : Theme.danger;
+                                    }
+                                    Text {
+                                        text: I18n.gamepad-id + " " + gamepad.id;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : Theme.text;
+                                    }
+                                }
+
+                                Text {
+                                    text: gamepad.name;
+                                    font-size: 11px;
+                                    color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white.transparentize(15%) : Theme.text2;
+                                    overflow: elide;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        Image {
+                                            source: gamepad.wireless ? Icons.wifi : Icons.plug;
+                                            colorize: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : (gamepad.wireless ? Theme.warning : Theme.text2);
+                                            width: 11px;
+                                            height: 11px;
+                                        }
+                                        Text {
+                                            text: gamepad.wireless ? I18n.wireless : I18n.wired;
+                                            font-size: 11px;
+                                            color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : (gamepad.wireless ? Theme.warning : Theme.text2);
+                                        }
+                                    }
+
+                                    if gamepad.battery-level >= 0: HorizontalLayout {
+                                        spacing: 4px;
+                                        Rectangle {
+                                            width: 50px;
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            background: Theme.surface;
+                                            Rectangle {
+                                                width: parent.width * gamepad.battery-level / 100;
+                                                height: parent.height;
+                                                border-radius: parent.border-radius;
+                                                background: gamepad.battery-level > 50 ? Theme.success :
+                                                    gamepad.battery-level > 20 ? Theme.warning : Theme.danger;
+                                            }
+                                        }
+                                        Text {
+                                            text: gamepad.battery-level + "%";
+                                            font-size: 11px;
+                                            color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white.transparentize(10%) : Theme.text2;
+                                        }
+                                        if gamepad.charging: Image {
+                                            source: Icons.battery;
+                                            colorize: gamepad.is-connected && active-gamepad-id == gamepad.id ? white : Theme.success;
+                                            width: 9px;
+                                            height: 9px;
+                                        }
+                                    }
+                                }
+                            }
+
+                            TouchArea {
+                                clicked => {
+                                    if gamepad.is-connected {
+                                        active-gamepad-id = gamepad.id;
+                                        switch-gamepad(gamepad.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 摇杆 + 按钮
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    // 左：摇杆可视化
+                    Card {
+                        horizontal-stretch: 7;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+
+                            JoystickVisualizer {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                position: left-stick;
+                                trail: left-trail;
+                                shape-blue: left-shape-blue;
+                                shape-green: left-shape-green;
+                                shape-red: left-shape-red;
+                                shape-blue-area: left-shape-blue-area;
+                                shape-green-area: left-shape-green-area;
+                                shape-red-area: left-shape-red-area;
+                                inner-deadzone: inner-deadzone;
+                                outer-deadzone: outer-deadzone;
+                            }
+
+                            JoystickVisualizer {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                position: right-stick;
+                                trail: right-trail;
+                                shape-blue: right-shape-blue;
+                                shape-green: right-shape-green;
+                                shape-red: right-shape-red;
+                                shape-blue-area: right-shape-blue-area;
+                                shape-green-area: right-shape-green-area;
+                                shape-red-area: right-shape-red-area;
+                                inner-deadzone: inner-deadzone;
+                                outer-deadzone: outer-deadzone;
+                            }
+                        }
+                    }
+
+                    // 右：按钮状态（索引与 ButtonIdx 对齐：
+                    // 0-3 ABXY / 4-5 LB RB / 6-7 Back Start / 8-9 L3 R3 / 10-13 DPad / 14-15 LT RT）
+                    Card {
+                        horizontal-stretch: 3;
+
+                        VerticalLayout {
+                            spacing: 8px;
+
+                            // ---- 震动测试区（能力随协议显示） ----
+                            Rectangle {
+                                border-radius: 7px;
+                                background: Theme.surface.transparentize(50%);
+
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 6px;
+
+                                    Text {
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            Image {
+                                                source: Icons.gamepad;
+                                                colorize: Theme.text2;
+                                                width: 12px;
+                                                height: 12px;
+                                            }
+                                            Text {
+                                                text: I18n.vib-title;
+                                                font-size: 12px;
+                                                color: Theme.text;
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        width: 240px;
+                                        Text {
+                                            text: I18n.vib-left;
+                                            font-size: 12px;
+                                            width: 42px;
+                                            color: vib-left ? Theme.text2 : Theme.text2.transparentize(35%);
+                                            vertical-alignment: center;
+                                        }
+                                        ThemeSlider {
+                                            minimum: 0.0;
+                                            maximum: 1.0;
+                                            interactive: vib-left;
+                                            value: vib-left-value;
+                                            changed(v) => {
+                                                vib-left-value = v;
+                                                set-vibration(vib-left-value, vib-right-value, vib-trigger-value);
+                                            }
+                                        }
+                                        Text {
+                                            text: Math.round(vib-left-value * 100) + "%";
+                                            font-size: 11px;
+                                            width: 34px;
+                                            color: vib-left ? Theme.text : Theme.text2.transparentize(35%);
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        width: 240px;
+                                        Text {
+                                            text: I18n.vib-right;
+                                            font-size: 12px;
+                                            width: 42px;
+                                            color: vib-right ? Theme.text2 : Theme.text2.transparentize(35%);
+                                            vertical-alignment: center;
+                                        }
+                                        ThemeSlider {
+                                            minimum: 0.0;
+                                            maximum: 1.0;
+                                            interactive: vib-right;
+                                            value: vib-right-value;
+                                            changed(v) => {
+                                                vib-right-value = v;
+                                                set-vibration(vib-left-value, vib-right-value, vib-trigger-value);
+                                            }
+                                        }
+                                        Text {
+                                            text: Math.round(vib-right-value * 100) + "%";
+                                            font-size: 11px;
+                                            width: 34px;
+                                            color: vib-right ? Theme.text : Theme.text2.transparentize(35%);
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        width: 240px;
+                                        Text {
+                                            text: I18n.vib-trigger;
+                                            font-size: 12px;
+                                            width: 42px;
+                                            color: vib-trigger ? Theme.text2 : Theme.text2.transparentize(35%);
+                                            vertical-alignment: center;
+                                        }
+                                        ThemeSlider {
+                                            minimum: 0.0;
+                                            maximum: 1.0;
+                                            interactive: vib-trigger;
+                                            value: vib-trigger-value;
+                                            changed(v) => {
+                                                vib-trigger-value = v;
+                                                set-vibration(vib-left-value, vib-right-value, vib-trigger-value);
+                                            }
+                                        }
+                                        Text {
+                                            text: Math.round(vib-trigger-value * 100) + "%";
+                                            font-size: 11px;
+                                            width: 34px;
+                                            color: vib-trigger ? Theme.text : Theme.text2.transparentize(35%);
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            width: 86px;
+                                            height: 32px;
+                                            border-radius: 6px;
+                                            background: vib-left || vib-right || vib-trigger ? Theme.primary : Theme.surface2;
+
+                                            Image {
+                                                source: Icons.zap;
+                                                colorize: vib-left || vib-right || vib-trigger ? white : Theme.text2;
+                                                x: 7px;
+                                                y: (parent.height - 12px) / 2;
+                                                width: 12px;
+                                                height: 12px;
+                                            }
+                                            Text {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text: I18n.vib-test;
+                                                font-size: 11px;
+                                                color: vib-left || vib-right || vib-trigger ? white : Theme.text2;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+
+                                            TouchArea {
+                                                enabled: vib-left || vib-right || vib-trigger;
+                                                clicked => { vibration-test(); }
+                                            }
+                                        }
+                                        Rectangle {
+                                            width: 60px;
+                                            height: 32px;
+                                            border-radius: 6px;
+                                            background: vib-left || vib-right || vib-trigger ? Theme.danger : Theme.surface2;
+
+                                            Image {
+                                                source: Icons.square;
+                                                colorize: vib-left || vib-right || vib-trigger ? white : Theme.text2;
+                                                x: 7px;
+                                                y: (parent.height - 11px) / 2;
+                                                width: 11px;
+                                                height: 11px;
+                                            }
+                                            Text {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text: I18n.vib-stop;
+                                                font-size: 11px;
+                                                color: vib-left || vib-right || vib-trigger ? white : Theme.text2;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+
+                                            TouchArea {
+                                                enabled: vib-left || vib-right || vib-trigger;
+                                                clicked => { vibration-stop(); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border.transparentize(60%);
+                            }
+
+                            GridLayout {
+                                spacing: 5px;
+                                padding: 3px;
+
+                                Row {
+                                    PadButton { label: buttons[0].label; is-pressed: buttons[0].is-pressed; value: buttons[0].value; }
+                                    PadButton { label: buttons[1].label; is-pressed: buttons[1].is-pressed; value: buttons[1].value; }
+                                    PadButton { label: buttons[2].label; is-pressed: buttons[2].is-pressed; value: buttons[2].value; }
+                                    PadButton { label: buttons[3].label; is-pressed: buttons[3].is-pressed; value: buttons[3].value; }
+                                }
+                                Row {
+                                    PadButton { label: buttons[4].label; is-pressed: buttons[4].is-pressed; value: buttons[4].value; }
+                                    PadButton { label: buttons[5].label; is-pressed: buttons[5].is-pressed; value: buttons[5].value; }
+                                    PadButton { label: buttons[14].label; is-pressed: buttons[14].is-pressed; value: buttons[14].value; }
+                                    PadButton { label: buttons[15].label; is-pressed: buttons[15].is-pressed; value: buttons[15].value; }
+                                }
+                                Row {
+                                    PadButton { label: buttons[6].label; is-pressed: buttons[6].is-pressed; value: buttons[6].value; }
+                                    PadButton { label: buttons[7].label; is-pressed: buttons[7].is-pressed; value: buttons[7].value; }
+                                    PadButton { label: buttons[8].label; is-pressed: buttons[8].is-pressed; value: buttons[8].value; }
+                                    PadButton { label: buttons[9].label; is-pressed: buttons[9].is-pressed; value: buttons[9].value; }
+                                }
+                                Row {
+                                    PadButton { label: buttons[10].label; is-pressed: buttons[10].is-pressed; value: buttons[10].value; }
+                                    PadButton { label: buttons[11].label; is-pressed: buttons[11].is-pressed; value: buttons[11].value; }
+                                    PadButton { label: buttons[12].label; is-pressed: buttons[12].is-pressed; value: buttons[12].value; }
+                                    PadButton { label: buttons[13].label; is-pressed: buttons[13].is-pressed; value: buttons[13].value; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 性能统计
+                Card {
+
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        StatCard {
+                            label: I18n.stat-rate-avg;
+                            value: performance.rate-avg > 0 ? Math.round(performance.rate-avg) + " Hz" : "--";
+                        }
+                        StatCard {
+                            label: I18n.stat-rate-min;
+                            value: performance.rate-min > 0 ? Math.round(performance.rate-min) + " Hz" : "--";
+                            value-color: Theme.warning;
+                        }
+                        StatCard {
+                            label: I18n.stat-rate-max;
+                            value: performance.rate-max > 0 ? Math.round(performance.rate-max) + " Hz" : "--";
+                            value-color: Theme.primary;
+                        }
+                        StatCard {
+                            label: I18n.stat-interval;
+                            value: performance.avg-interval-ms > 0 ? Math.round(performance.avg-interval-ms * 10) / 10 + " ms" : "--";
+                            value-color: Theme.text;
+                        }
+                        StatCard {
+                            label: I18n.stat-circle-l;
+                            value: performance.error-l >= 0 ? Math.round(performance.error-l * 10000) / 100 + " %" : "--";
+                            value-color: performance.error-l > 0.15 ? Theme.danger : Theme.success;
+                        }
+                        StatCard {
+                            label: I18n.stat-circle-r;
+                            value: performance.error-r >= 0 ? Math.round(performance.error-r * 10000) / 100 + " %" : "--";
+                            value-color: performance.error-r > 0.15 ? Theme.danger : Theme.success;
+                        }
+                        StatCard {
+                            label: I18n.stat-data-rate;
+                            value: performance.sample-hz > 0 ? Math.round(performance.sample-hz) + " Hz" : "--";
+                            value-color: Theme.text2;
+                        }
+                        StatCard {
+                            label: I18n.stat-coverage;
+                            value: Math.round(performance.coverage-l * 100) + "/" + Math.round(performance.coverage-r * 100);
+                            value-color: Theme.text2;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        StatCard {
+                            label: I18n.stat-drop;
+                            value: performance.drop-rate >= 0 ? Math.round(performance.drop-rate * 10000) / 100 + " %" : "--";
+                            value-color: performance.drop-rate > 0.05 ? Theme.danger : Theme.success;
+                        }
+                        StatCard {
+                            label: I18n.stat-samples-l;
+                            value: performance.circle-samples-l >= 30 ? "" + performance.circle-samples-l : performance.circle-samples-l + "/30";
+                            value-color: performance.circle-samples-l >= 30 ? Theme.success : Theme.warning;
+                        }
+                        StatCard {
+                            label: I18n.stat-samples-r;
+                            value: performance.circle-samples-r >= 30 ? "" + performance.circle-samples-r : performance.circle-samples-r + "/30";
+                            value-color: performance.circle-samples-r >= 30 ? Theme.success : Theme.warning;
+                        }
+
+                        // 操作按钮
+                        Rectangle {
+                            width: 120px;
+                            height: 44px;
+                            border-radius: 8px;
+                            background: Theme.surface2;
+
+                            Image {
+                                source: Icons.trash;
+                                colorize: Theme.text;
+                                x: 12px;
+                                y: (parent.height - 13px) / 2;
+                                width: 13px;
+                                height: 13px;
+                            }
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: I18n.clear-history;
+                                font-size: 13px;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                clicked => { clear-history(); }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 130px;
+                            height: 44px;
+                            border-radius: 8px;
+                            background: record-log ? Theme.success : Theme.surface2;
+
+                            Image {
+                                source: record-log ? Icons.circle-on : Icons.circle-off;
+                                colorize: record-log ? white : Theme.text2;
+                                x: 12px;
+                                y: (parent.height - 12px) / 2;
+                                width: 12px;
+                                height: 12px;
+                            }
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: record-log ? I18n.record-on : I18n.record-off;
+                                font-size: 13px;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                clicked => { record-log = !record-log; toggle-record-log(record-log); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+
+    // 设置面板
+    settings-popup := PopupWindow {
+        // 位于设置按钮左下方（按钮在右上角：右缘 - 弹窗宽 - 按钮宽 - 边距）
+        x: parent.width - 374px;
+        y: 54px;
+        width: 360px;
+        height: Math.min(650px, parent.height - 64px);
+
+        // 背景层（PopupWindow 本身透明，需要自绘背景）
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border.transparentize(60%);
+            }
+
+            Text {
+                text: I18n.set-backend;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for bk in ["wgi", "gilrs", "xinput"]: SegButton {
+                    label: bk == "wgi" ? I18n.btn-wgi : bk == "gilrs" ? I18n.btn-gilrs : I18n.btn-xinput;
+                    checked: backend-name == bk;
+                    clicked => { switch-backend(bk); }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border.transparentize(60%);
+            }
+
+            Text {
+                text: I18n.set-frame-rate;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for fr in [30, 60, 120, 180]: SegButton {
+                    label: "" + fr;
+                    checked: frame-rate == fr;
+                    clicked => { frame-rate = fr; set-frame-rate(fr); }
+                }
+            }
+
+            Text {
+                text: I18n.set-log-size;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for ls in [1000, 2000, 4000, 8000]: SegButton {
+                    label: "" + ls;
+                    checked: log-size == ls;
+                    clicked => { log-size = ls; set-log-size(ls); }
+                }
+            }
+
+            HorizontalLayout {
+                height: 32px;
+                spacing: 8px;
+                Text {
+                    text: I18n.set-trail-points;
+                    width: 66px;
+                    font-size: 13px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                for count in [12, 24, 36, 60, 120]: SegButton {
+                    label: "" + count;
+                    checked: trail-points == count;
+                    clicked => { trail-points = count; set-trail-points(count); }
+                }
+            }
+
+            Text {
+                text: I18n.set-inner-dz + Math.round(inner-deadzone * 100) / 100;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            ThemeSlider {
+                minimum: 0.0;
+                maximum: 0.5;
+                value: inner-deadzone;
+                changed(v) => {
+                    inner-deadzone = v;
+                    set-inner-deadzone(v);
+                }
+            }
+
+            Text {
+                text: I18n.set-outer-dz + Math.round(outer-deadzone * 100) / 100;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            ThemeSlider {
+                minimum: 0.5;
+                maximum: 1.0;
+                value: outer-deadzone;
+                changed(v) => {
+                    outer-deadzone = v;
+                    set-outer-deadzone(v);
+                }
+            }
+
+            ThemeCheckBox {
+                label: I18n.set-record;
+                checked: record-log;
+                toggled(v) => { record-log = v; toggle-record-log(v); }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border.transparentize(60%);
+            }
+
+            Text {
+                text: I18n.set-theme;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for th in ["dark", "light"]: SegButton {
+                    label: th == "dark" ? I18n.theme-dark : I18n.theme-light;
+                    icon: th == "dark" ? Icons.moon : Icons.sun;
+                    checked: theme-is-dark == (th == "dark");
+                    clicked => { set-theme(th); }
+                }
+            }
+
+            Text {
+                text: I18n.set-language;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                for lg in ["zh", "en"]: SegButton {
+                    label: lg == "zh" ? I18n.lang-zh : I18n.lang-en;
+                    checked: language == lg;
+                    clicked => { language = lg; set-language(lg); }
+                }
+            }
+            }
+        }
+    }
+    }
