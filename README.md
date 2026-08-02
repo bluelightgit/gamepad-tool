@@ -86,6 +86,9 @@ cargo build --release
 cargo run --release
 ```
 
+GitHub Release 提供可直接运行的 Windows `.exe`，不需要解压。发布版默认不显示终端；
+需要查看运行日志时可使用 `slint-gamepad-tool.exe --verbose`，程序会打开日志窗口。
+
 ### 开发模式
 
 ```bash

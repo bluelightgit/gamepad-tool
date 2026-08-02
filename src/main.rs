@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 //! Slint Gamepad Tool - 高性能原生游戏手柄测试工具
 //!
 //! 启动流程：
@@ -49,14 +51,22 @@ struct Args {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // 初始化日志系统
-    let env = Env::default().filter_or("RUST_LOG", "info");
+    // 解析命令行参数
+    let args = Args::parse();
+
+    // Release 构建使用 Windows GUI 子系统，默认不会额外弹出控制台。
+    // 显式传入 --verbose 时分配控制台，便于从资源管理器启动后查看日志。
+    if args.verbose {
+        enable_verbose_console();
+    }
+
+    // 默认关闭日志；RUST_LOG 仍可作为高级用户的环境变量覆盖项。
+    let default_filter = if args.verbose { "info" } else { "off" };
+    let env = Env::default().filter_or("RUST_LOG", default_filter);
     Builder::from_env(env).format_timestamp_millis().init();
 
     info!("启动 Slint Gamepad Tool v{}", slint_gamepad_tool::VERSION);
 
-    // 解析命令行参数
-    let args = Args::parse();
     if args.verbose {
         info!("命令行参数: {:?}", args);
     }
@@ -154,6 +164,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     info!("应用正常退出");
     Ok(())
 }
+
+#[cfg(windows)]
+fn enable_verbose_console() {
+    use windows_sys::Win32::System::Console::{AllocConsole, GetConsoleWindow};
+
+    unsafe {
+        if GetConsoleWindow().is_null() {
+            let _ = AllocConsole();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_verbose_console() {}
 
 /// 空后端（后端创建失败时兜底，UI 显示错误状态）
 struct UnavailableBackend;
