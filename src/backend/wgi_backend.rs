@@ -256,10 +256,21 @@ impl WgiBackend {
             .FullChargeCapacityInMilliwattHours()
             .ok()
             .and_then(|v| v.Value().ok());
+        let design = report
+            .DesignCapacityInMilliwattHours()
+            .ok()
+            .and_then(|v| v.Value().ok());
         let remaining = report
             .RemainingCapacityInMilliwattHours()
             .ok()
             .and_then(|v| v.Value().ok());
+        let charge_rate = report
+            .ChargeRateInMilliwatts()
+            .ok()
+            .and_then(|v| v.Value().ok());
+        debug!(
+            "WGI 原始电池报告: status={status:?} full={full:?} design={design:?} remaining={remaining:?} charge_rate={charge_rate:?} declared_wireless={declared_wireless}"
+        );
         let is_charging = status == Some(windows::System::Power::BatteryStatus::Charging);
         let full = full.filter(|value| *value > 0);
         let Some((capacity, remaining)) = full.zip(remaining) else {

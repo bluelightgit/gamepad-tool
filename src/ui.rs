@@ -152,8 +152,8 @@ struct UiState {
     vib_left: f32,
     vib_right: f32,
     vib_trigger: f32,
-    left_trail_model: Rc<slint::VecModel<HistoryPoint>>,
-    right_trail_model: Rc<slint::VecModel<HistoryPoint>>,
+    left_trail_token: Option<(usize, u64)>,
+    right_trail_token: Option<(usize, u64)>,
     left_shape: OuterShapeTracker,
     right_shape: OuterShapeTracker,
     left_shape_dirty: bool,
@@ -179,7 +179,6 @@ impl UiState {
             .deadzone_outer
             .clamp(config.gamepad.deadzone_inner + 0.01, 1.0);
         config.ui.trail_points = config.ui.trail_points.min(MAX_TRAIL_DOTS);
-        let trail_points = config.ui.trail_points;
         let target_fps = config.performance.target_fps as f32;
         Self {
             manager,
@@ -193,8 +192,8 @@ impl UiState {
             vib_left: 0.0,
             vib_right: 0.0,
             vib_trigger: 0.0,
-            left_trail_model: new_trail_model(trail_points),
-            right_trail_model: new_trail_model(trail_points),
+            left_trail_token: None,
+            right_trail_token: None,
             left_shape: OuterShapeTracker::new(),
             right_shape: OuterShapeTracker::new(),
             left_shape_dirty: false,
@@ -283,8 +282,9 @@ impl UiState {
                 self.reset_vibration_ui(window);
                 window.set_left_stick(JoystickPosition { x: 0.0, y: 0.0 });
                 window.set_right_stick(JoystickPosition { x: 0.0, y: 0.0 });
-                clear_trail_model(&self.left_trail_model);
-                clear_trail_model(&self.right_trail_model);
+                clear_trail_paths(window);
+                self.left_trail_token = None;
+                self.right_trail_token = None;
                 self.left_shape.reset();
                 self.right_shape.reset();
                 self.left_shape_dirty = false;
@@ -443,6 +443,9 @@ impl UiState {
             self.last_packet_count = None;
             self.last_history_revision = None;
             window.set_trail_ready(false);
+            clear_trail_paths(window);
+            self.left_trail_token = None;
+            self.right_trail_token = None;
             self.left_shape.reset();
             self.right_shape.reset();
             self.left_shape_dirty = false;
@@ -531,17 +534,7 @@ impl UiState {
                 && self.last_history_revision != Some(entry.history_revision)
                 && now.duration_since(self.last_trail_refresh) >= UI_TRAIL_INTERVAL
             {
-                let trail_points = self.config.ui.trail_points.min(MAX_TRAIL_DOTS);
-                update_trail_model(
-                    &self.left_trail_model,
-                    entry.left_history.as_ref(),
-                    trail_points,
-                );
-                update_trail_model(
-                    &self.right_trail_model,
-                    entry.right_history.as_ref(),
-                    trail_points,
-                );
+                self.refresh_trail_paths(window, entry);
                 window.set_trail_ready(true);
                 self.last_history_revision = Some(entry.history_revision);
                 self.last_trail_refresh = now;
@@ -551,18 +544,7 @@ impl UiState {
         } else if self.last_history_revision != Some(entry.history_revision)
             && now.duration_since(self.last_trail_refresh) >= UI_TRAIL_INTERVAL
         {
-            // 模型长度由设置值决定；常规刷新只更新已有行，避免每帧重建模型。
-            let trail_points = self.config.ui.trail_points.min(MAX_TRAIL_DOTS);
-            update_trail_model(
-                &self.left_trail_model,
-                entry.left_history.as_ref(),
-                trail_points,
-            );
-            update_trail_model(
-                &self.right_trail_model,
-                entry.right_history.as_ref(),
-                trail_points,
-            );
+            self.refresh_trail_paths(window, entry);
             self.last_history_revision = Some(entry.history_revision);
             self.last_trail_refresh = now;
         }
@@ -588,6 +570,20 @@ impl UiState {
                 circle_samples_r: st.right_circle_samples as i32,
             });
             self.last_stats_refresh = now;
+        }
+    }
+
+    fn refresh_trail_paths(&mut self, window: &MainWindow, entry: &DeviceEntry) {
+        let limit = self.config.ui.trail_points.min(MAX_TRAIL_DOTS);
+        let left_token = trail_token(entry.left_history.as_ref(), limit);
+        if self.left_trail_token != Some(left_token) {
+            apply_trail_paths(window, true, entry.left_history.as_ref(), limit);
+            self.left_trail_token = Some(left_token);
+        }
+        let right_token = trail_token(entry.right_history.as_ref(), limit);
+        if self.right_trail_token != Some(right_token) {
+            apply_trail_paths(window, false, entry.right_history.as_ref(), limit);
+            self.right_trail_token = Some(right_token);
         }
     }
 }
@@ -666,11 +662,8 @@ impl MainWindowController {
         self.window
             .set_gamepads(Rc::new(slint::VecModel::<GamepadInfo>::default()).into());
 
-        // 轨迹模型
-        self.window
-            .set_left_trail(state.left_trail_model.clone().into());
-        self.window
-            .set_right_trail(state.right_trail_model.clone().into());
+        // 轨迹使用少量 Path，初始保持空白。
+        clear_trail_paths(&self.window);
 
         // 性能数据
         self.window.set_performance(PerformanceData {
@@ -716,7 +709,7 @@ impl MainWindowController {
         self.window
             .set_trail_points(state.config.ui.trail_points.min(MAX_TRAIL_DOTS) as i32);
         self.window.set_show_trail(state.config.ui.show_trail);
-        self.window.set_trail_ready(state.config.ui.show_trail);
+        self.window.set_trail_ready(false);
         self.window
             .set_show_shape_area(state.config.ui.show_shape_area);
         self.window
@@ -812,6 +805,7 @@ impl MainWindowController {
         });
         self.window.on_set_trail_points({
             let state = state.clone();
+            let win = self.window.as_weak();
             move |count| {
                 let mut s = state.borrow_mut();
                 let trail_points = (count.max(0) as usize).min(MAX_TRAIL_DOTS);
@@ -819,9 +813,13 @@ impl MainWindowController {
                     return;
                 }
                 s.config.ui.trail_points = trail_points;
-                resize_trail_model(&s.left_trail_model, trail_points);
-                resize_trail_model(&s.right_trail_model, trail_points);
+                s.left_trail_token = None;
+                s.right_trail_token = None;
                 s.last_history_revision = None;
+                if let Some(w) = win.upgrade() {
+                    clear_trail_paths(&w);
+                    w.set_trail_ready(false);
+                }
                 s.persist();
             }
         });
@@ -836,8 +834,11 @@ impl MainWindowController {
                 }
                 if let Some(w) = win.upgrade() {
                     // 关闭和重新开启都先隐藏，等采集线程发布新历史后再显示。
+                    clear_trail_paths(&w);
                     w.set_trail_ready(false);
                 }
+                s.left_trail_token = None;
+                s.right_trail_token = None;
                 s.last_history_revision = None;
                 if let Some(m) = &s.manager {
                     if let Ok(gm) = m.read() {
@@ -1081,62 +1082,60 @@ fn ui_refresh_interval(fps: i32) -> Duration {
     Duration::from_secs_f64(1.0 / f64::from(fps.clamp(30, 300)))
 }
 
-fn empty_trail_point() -> HistoryPoint {
-    HistoryPoint {
-        x: 0.0,
-        y: 0.0,
-        valid: false,
+fn trail_token(points: &[GamepadHistoryPoint], limit: usize) -> (usize, u64) {
+    let visible = points.len().min(limit);
+    let last_timestamp = points.last().map(|point| point.timestamp).unwrap_or(0);
+    (visible, last_timestamp)
+}
+
+/// 将最多 1000 个轨迹点合并为旧/中/新三个点状 Path，避免创建同等数量的 UI 节点。
+fn trail_paths(points: &[GamepadHistoryPoint], limit: usize) -> [SharedString; 3] {
+    use std::fmt::Write;
+
+    let limit = limit.min(MAX_TRAIL_DOTS);
+    let start = points.len().saturating_sub(limit);
+    let visible = &points[start..];
+    let mut paths = [String::new(), String::new(), String::new()];
+    if visible.is_empty() {
+        return paths.map(SharedString::from);
     }
-}
 
-fn new_trail_model(count: usize) -> Rc<slint::VecModel<HistoryPoint>> {
-    let model = Rc::new(slint::VecModel::<HistoryPoint>::default());
-    resize_trail_model(&model, count);
-    model
-}
-
-fn resize_trail_model(model: &slint::VecModel<HistoryPoint>, count: usize) {
-    model.set_vec(
-        (0..count.min(MAX_TRAIL_DOTS))
-            .map(|_| empty_trail_point())
-            .collect::<Vec<_>>(),
-    );
-}
-
-fn clear_trail_model(model: &slint::VecModel<HistoryPoint>) {
-    for index in 0..model.row_count() {
-        if model.row_data(index).is_some_and(|point| point.valid) {
-            model.set_row_data(index, empty_trail_point());
-        }
+    for (index, point) in visible.iter().enumerate() {
+        let tier = (index * 3 / visible.len()).min(2);
+        let x = 500.0 + point.position.0 * 500.0;
+        let y = 500.0 - point.position.1 * 500.0;
+        // 每个采样点都是互不相连的极短线段；round line-cap 将其绘制成圆点。
+        // 不直接连接相邻点，避免快速移动时将输入噪声放大成锯齿折线。
+        let _ = write!(paths[tier], "M {x:.1} {y:.1} L {:.1} {y:.1} ", x + 0.1);
     }
+    paths.map(SharedString::from)
 }
 
-fn update_trail_model(
-    model: &slint::VecModel<HistoryPoint>,
+fn apply_trail_paths(
+    window: &MainWindow,
+    left: bool,
     points: &[GamepadHistoryPoint],
     limit: usize,
 ) {
-    let model_count = model.row_count();
-    let start = points.len().saturating_sub(limit.min(model_count));
-    let visible = points.len().saturating_sub(start).min(model_count);
-    for index in 0..model_count {
-        let next = points
-            .get(start + index)
-            .filter(|_| index < visible)
-            .map_or(empty_trail_point(), |point| HistoryPoint {
-                x: point.position.0,
-                y: point.position.1,
-                valid: true,
-            });
-        let changed = model.row_data(index).is_none_or(|current| {
-            current.valid != next.valid
-                || current.x.to_bits() != next.x.to_bits()
-                || current.y.to_bits() != next.y.to_bits()
-        });
-        if changed {
-            model.set_row_data(index, next);
-        }
+    let [old, mid, new] = trail_paths(points, limit);
+    if left {
+        window.set_left_trail_old(old);
+        window.set_left_trail_mid(mid);
+        window.set_left_trail_new(new);
+    } else {
+        window.set_right_trail_old(old);
+        window.set_right_trail_mid(mid);
+        window.set_right_trail_new(new);
     }
+}
+
+fn clear_trail_paths(window: &MainWindow) {
+    window.set_left_trail_old(SharedString::default());
+    window.set_left_trail_mid(SharedString::default());
+    window.set_left_trail_new(SharedString::default());
+    window.set_right_trail_old(SharedString::default());
+    window.set_right_trail_mid(SharedString::default());
+    window.set_right_trail_new(SharedString::default());
 }
 
 /// 按桶状态生成蓝（圆内）、绿（圆上）、红（圆外）的轮廓线和扇形填充。
@@ -1356,8 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn trail_model_is_reused_and_cleared_in_place() {
-        let model = new_trail_model(2);
+    fn trail_points_are_compacted_into_three_paths() {
         let points = [
             GamepadHistoryPoint {
                 timestamp: 1,
@@ -1368,29 +1366,25 @@ mod tests {
                 position: (0.75, 0.5),
             },
         ];
-
-        update_trail_model(&model, &points, 1);
-        assert_eq!(model.row_count(), 2);
-        assert!(model.row_data(0).unwrap().valid);
-        assert_eq!(model.row_data(0).unwrap().x, 0.75);
-        assert!(!model.row_data(1).unwrap().valid);
-
-        clear_trail_model(&model);
-        assert!(!model.row_data(0).unwrap().valid);
-        assert!(!model.row_data(1).unwrap().valid);
-        assert_eq!(model.row_count(), 2);
+        let paths = trail_paths(&points, 2);
+        assert!(paths[0].contains("625.0 750.0"));
+        assert!(paths[1].contains("875.0 250.0"));
+        assert!(paths[2].is_empty());
     }
 
     #[test]
-    fn trail_model_resizes_to_requested_count() {
-        let model = new_trail_model(0);
-        assert_eq!(model.row_count(), 0);
-
-        resize_trail_model(&model, MAX_TRAIL_DOTS);
-        assert_eq!(model.row_count(), MAX_TRAIL_DOTS);
-
-        resize_trail_model(&model, 12);
-        assert_eq!(model.row_count(), 12);
+    fn trail_paths_keep_only_the_requested_latest_points() {
+        let points = (0..1_100)
+            .map(|index| GamepadHistoryPoint {
+                timestamp: index,
+                position: (index as f32 / 1_100.0, 0.0),
+            })
+            .collect::<Vec<_>>();
+        let paths = trail_paths(&points, MAX_TRAIL_DOTS);
+        assert_eq!(trail_token(&points, MAX_TRAIL_DOTS), (1_000, 1_099));
+        assert!(paths[0].starts_with("M 545.5 500.0"));
+        assert!(!paths[0].starts_with("M 500.0 500.0"));
+        assert!(paths.iter().all(|path| path.len() < 12_000));
     }
 
     #[test]

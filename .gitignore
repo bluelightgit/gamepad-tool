@@ -26,3 +26,9 @@ dist-ssr
 .fleet/settings.json
 
 target
+
+# Agent
+.codex
+.pi
+.claude
+.agent

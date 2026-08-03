@@ -15,13 +15,6 @@ export struct JoystickPosition {
     y: float,
 }
 
-export struct HistoryPoint {
-    x: float,
-    y: float,
-    // 当前设置数量模型的占位标记：无效点不渲染；模型只在用户调整数量时重建。
-    valid: bool,
-}
-
 export struct GamepadInfo {
     id: int,
     name: string,
@@ -208,7 +201,9 @@ component StatusBanner inherits Rectangle {
 // 坐标区固定表示 [-1, 1] × [-1, 1]，窗口缩放时保持正方形。
 component JoystickVisualizer inherits Rectangle {
     in property <JoystickPosition> position: { x: 0, y: 0 };
-    in property <[HistoryPoint]> trail: [];
+    in property <string> trail-old: "";
+    in property <string> trail-mid: "";
+    in property <string> trail-new: "";
     in property <string> shape-blue: "";
     in property <string> shape-green: "";
     in property <string> shape-red: "";
@@ -335,21 +330,28 @@ component JoystickVisualizer inherits Rectangle {
             anti-alias: true;
         }
 
-        // 历史轨迹点（Rust 侧只提供当前设置指定的最新点）。
-        // 统一控制整个容器的可见性，避免关闭时仍逐个遍历上千个隐藏点。
+        // 历史采样点合并为 3 个点状 Path。保留离散点观感，并避免上千个 Rectangle 节点。
         trail-layer := Rectangle {
             width: parent.width;
             height: parent.height;
             visible: show-trail && trail-ready;
 
-            for t[index] in trail: Rectangle {
-                visible: t.valid;
-                x: parent.width / 2 + t.x / display-radius * parent.width / 2 - 1.5px;
-                y: parent.height / 2 - t.y / display-radius * parent.height / 2 - 1.5px;
-                width: 3px;
-                height: 3px;
-                border-radius: 1.5px;
-                background: Theme.success.transparentize(88% - 58% * index / Math.max(trail.length - 1, 1));
+            for data in [
+                { commands: trail-old, color: Theme.success.transparentize(82%) },
+                { commands: trail-mid, color: Theme.success.transparentize(64%) },
+                { commands: trail-new, color: Theme.success.transparentize(42%) },
+            ]: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
+                commands: data.commands;
+                fill: transparent;
+                stroke: data.color;
+                stroke-width: 3px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                anti-alias: true;
             }
         }
 
@@ -609,8 +611,12 @@ export component MainWindow inherits Window {
     in-out property <int> active-gamepad-id: 0;
     in-out property <JoystickPosition> left-stick: { x: 0.0, y: 0.0 };
     in-out property <JoystickPosition> right-stick: { x: 0.0, y: 0.0 };
-    in-out property <[HistoryPoint]> left-trail: [];
-    in-out property <[HistoryPoint]> right-trail: [];
+    in-out property <string> left-trail-old: "";
+    in-out property <string> left-trail-mid: "";
+    in-out property <string> left-trail-new: "";
+    in-out property <string> right-trail-old: "";
+    in-out property <string> right-trail-mid: "";
+    in-out property <string> right-trail-new: "";
     in-out property <string> left-shape-blue: "";
     in-out property <string> left-shape-green: "";
     in-out property <string> left-shape-red: "";
@@ -889,15 +895,20 @@ export component MainWindow inherits Window {
                                         spacing: 4px;
                                         Rectangle {
                                             width: 50px;
-                                            height: 5px;
-                                            border-radius: 3px;
-                                            background: Theme.surface;
+                                            height: 13px;
                                             Rectangle {
-                                                width: parent.width * gamepad.battery-level / 100;
-                                                height: parent.height;
-                                                border-radius: parent.border-radius;
-                                                background: gamepad.battery-level > 50 ? Theme.success :
-                                                    gamepad.battery-level > 20 ? Theme.warning : Theme.danger;
+                                                y: (parent.height - 4px) / 2;
+                                                width: parent.width;
+                                                height: 4px;
+                                                border-radius: 2px;
+                                                background: Theme.surface;
+                                                Rectangle {
+                                                    width: parent.width * gamepad.battery-level / 100;
+                                                    height: parent.height;
+                                                    border-radius: parent.border-radius;
+                                                    background: gamepad.battery-level > 50 ? Theme.success :
+                                                        gamepad.battery-level > 20 ? Theme.warning : Theme.danger;
+                                                }
                                             }
                                         }
                                         Text {
@@ -948,7 +959,9 @@ export component MainWindow inherits Window {
                                     horizontal-stretch: 1;
                                     vertical-stretch: 1;
                                     position: left-stick;
-                                    trail: left-trail;
+                                    trail-old: left-trail-old;
+                                    trail-mid: left-trail-mid;
+                                    trail-new: left-trail-new;
                                     shape-blue: left-shape-blue;
                                     shape-green: left-shape-green;
                                     shape-red: left-shape-red;
@@ -966,7 +979,9 @@ export component MainWindow inherits Window {
                                     horizontal-stretch: 1;
                                     vertical-stretch: 1;
                                     position: right-stick;
-                                    trail: right-trail;
+                                    trail-old: right-trail-old;
+                                    trail-mid: right-trail-mid;
+                                    trail-new: right-trail-new;
                                     shape-blue: right-shape-blue;
                                     shape-green: right-shape-green;
                                     shape-red: right-shape-red;
