@@ -27,6 +27,7 @@ export struct GamepadInfo {
     name: string,
     is-connected: bool,
     battery-level: int,
+    battery-text: string,
     wireless: bool,
     charging: bool,
 }
@@ -900,7 +901,7 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                         Text {
-                                            text: gamepad.battery-level + "%";
+                                            text: gamepad.battery-text;
                                             font-size: 11px;
                                             color: gamepad.is-connected && active-gamepad-id == gamepad.id ? white.transparentize(10%) : Theme.text2;
                                         }

@@ -5,7 +5,7 @@
 
 use crate::core::AppConfig;
 use crate::gamepad::{DeviceEntry, GamepadManager};
-use crate::types::GamepadHistoryPoint;
+use crate::types::{GamepadHistoryPoint, PowerLevel};
 use anyhow::Result;
 use log::{info, warn};
 use slint::{Model, SharedString};
@@ -30,6 +30,7 @@ const UI_STATS_INTERVAL: Duration = Duration::from_millis(100);
 const UI_TRAIL_INTERVAL: Duration = Duration::from_millis(33);
 const UI_INPUT_INTERVAL: Duration = Duration::from_millis(16);
 const UI_SHAPE_INTERVAL: Duration = Duration::from_millis(33);
+const UI_DEVICE_LIST_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShapePhase {
@@ -138,6 +139,7 @@ struct UiState {
     manager: Option<Arc<RwLock<GamepadManager>>>,
     /// 热插拔 diff：上次已知设备集合
     known_devices: HashSet<u32>,
+    last_device_list_refresh: Instant,
     /// 首次 UI 回调时才开始计时，避免把窗口/渲染器初始化耗时算进首个 FPS 窗口。
     last_tick: Option<Instant>,
     tick_count: u64,
@@ -182,6 +184,7 @@ impl UiState {
         Self {
             manager,
             known_devices: HashSet::new(),
+            last_device_list_refresh: Instant::now() - UI_DEVICE_LIST_INTERVAL,
             last_tick: None,
             tick_count: 0,
             fps: target_fps,
@@ -252,8 +255,10 @@ impl UiState {
 
             let ids: HashSet<u32> = manager.device_ids().into_iter().collect();
             let has_gamepad = !ids.is_empty();
-            let list_changed = ids != self.known_devices;
-            let list_entries = if list_changed {
+            let devices_changed = ids != self.known_devices;
+            let refresh_device_list = devices_changed
+                || now.duration_since(self.last_device_list_refresh) >= UI_DEVICE_LIST_INTERVAL;
+            let list_entries = if refresh_device_list {
                 manager.entries()
             } else {
                 Vec::new()
@@ -262,8 +267,10 @@ impl UiState {
 
             // 设备列表 diff（在锁外更新模型，避免借用冲突）
             drop(manager);
-            if list_changed {
+            if refresh_device_list {
                 self.sync_gamepad_list(window, &ids, &list_entries);
+            }
+            if devices_changed {
                 self.last_packet_count = None;
                 self.last_history_revision = None;
             }
@@ -298,7 +305,9 @@ impl UiState {
         ids: &HashSet<u32>,
         entries: &[DeviceEntry],
     ) {
+        let devices_changed = ids != &self.known_devices;
         self.known_devices = ids.clone();
+        self.last_device_list_refresh = Instant::now();
         let model = slint::VecModel::<GamepadInfo>::default();
         for e in entries {
             model.push(GamepadInfo {
@@ -306,12 +315,57 @@ impl UiState {
                 name: e.descriptor.name.clone().into(),
                 is_connected: true,
                 battery_level: e.battery_percent(),
+                battery_text: self.battery_text(e),
                 wireless: e.descriptor.power.wireless,
                 charging: e.descriptor.power.is_charging,
             });
         }
         window.set_gamepads(Rc::new(model).into());
-        info!("手柄列表更新: {} 台设备", ids.len());
+        if devices_changed {
+            info!("手柄列表更新: {} 台设备", ids.len());
+        }
+    }
+
+    fn battery_text(&self, entry: &DeviceEntry) -> SharedString {
+        let power = &entry.descriptor.power;
+        if !power.wireless {
+            return SharedString::default();
+        }
+        if let Some(percent) = power.percent {
+            return SharedString::from(format!("{}%", percent.min(100)));
+        }
+        let chinese = self.config.ui.language != "en";
+        SharedString::from(match power.level {
+            PowerLevel::Empty => {
+                if chinese {
+                    "空"
+                } else {
+                    "Empty"
+                }
+            }
+            PowerLevel::Low => {
+                if chinese {
+                    "低"
+                } else {
+                    "Low"
+                }
+            }
+            PowerLevel::Medium => {
+                if chinese {
+                    "中"
+                } else {
+                    "Medium"
+                }
+            }
+            PowerLevel::Full => {
+                if chinese {
+                    "满"
+                } else {
+                    "Full"
+                }
+            }
+            PowerLevel::Unknown => "",
+        })
     }
 
     /// 同步震动能力到 UI（活跃设备；无设备/不支持时禁用滑杆）

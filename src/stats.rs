@@ -519,7 +519,9 @@ impl GamepadAnalyzer {
                 self.snapshot.packet_count += 1;
                 self.snapshot.last_event = now;
             }
-            BackendEvent::Connected(_) | BackendEvent::Disconnected(_) => {
+            BackendEvent::Connected(_)
+            | BackendEvent::Disconnected(_)
+            | BackendEvent::PowerChanged { .. } => {
                 // 连接状态由 manager 处理，分析器只关心数据事件
             }
         }
@@ -840,6 +842,8 @@ mod tests {
                 name: "test".into(),
                 vendor_id: None,
                 product_id: None,
+                interface_vendor_id: None,
+                interface_product_id: None,
                 guid: "".into(),
                 is_standard: true,
                 power: crate::types::PowerInfo::default(),

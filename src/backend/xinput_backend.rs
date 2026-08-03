@@ -41,6 +41,8 @@ const TRIGGER_CHANGE_THRESHOLD: f32 = 0.005;
 const RATE_WINDOW_SECS: f64 = 1.0;
 /// 未连接槽位降低探测频率；已连接槽位仍按采集线程频率读取。
 const DISCONNECTED_PROBE_INTERVAL: Duration = Duration::from_millis(250);
+/// 电量变化缓慢，低频刷新即可。
+const POWER_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// 槽位状态（上一次轮询结果）
 #[derive(Debug, Clone, Default)]
@@ -50,6 +52,7 @@ struct SlotState {
     buttons: [bool; 16],
     triggers: [f32; 2],
     packet_number: u32,
+    power: PowerInfo,
 }
 
 /// XInput 后端
@@ -59,6 +62,7 @@ pub struct XInputBackend {
     rate_delta: u64,
     rate_window_start: Instant,
     next_disconnected_probe: [Instant; 4],
+    next_power_refresh: [Instant; 4],
     #[cfg(feature = "debug_virtual_pad")]
     debug_virtual: bool,
     #[cfg(feature = "debug_virtual_pad")]
@@ -80,6 +84,7 @@ impl XInputBackend {
             rate_delta: 0,
             rate_window_start: now,
             next_disconnected_probe: [now; 4],
+            next_power_refresh: [now; 4],
             #[cfg(feature = "debug_virtual_pad")]
             debug_virtual,
             #[cfg(feature = "debug_virtual_pad")]
@@ -91,7 +96,37 @@ impl XInputBackend {
         })
     }
 
+    /// XInput 只提供原始四档电量，不转换成百分比。
+    fn read_power(slot: usize) -> PowerInfo {
+        let mut battery_info = Default::default();
+        let result = unsafe {
+            XInputGetBatteryInformation(slot as u32, BATTERY_DEVTYPE(0u8), &mut battery_info)
+        };
+        if result != ERROR_SUCCESS.0 {
+            return PowerInfo::default();
+        }
+        let wireless = matches!(battery_info.BatteryType.0, 0x02 | 0x03);
+        let level = if wireless {
+            match battery_info.BatteryLevel {
+                BATTERY_LEVEL_EMPTY => PowerLevel::Empty,
+                BATTERY_LEVEL_LOW => PowerLevel::Low,
+                BATTERY_LEVEL_MEDIUM => PowerLevel::Medium,
+                BATTERY_LEVEL_FULL => PowerLevel::Full,
+                _ => PowerLevel::Unknown,
+            }
+        } else {
+            PowerLevel::Unknown
+        };
+        PowerInfo {
+            percent: None,
+            level,
+            is_charging: false,
+            wireless,
+        }
+    }
+
     fn slot_events(&mut self, slot: usize, out: &mut Vec<BackendEvent>) {
+        let now = Instant::now();
         let mut state = XINPUT_STATE::default();
         let result = unsafe { XInputGetState(slot as u32, &mut state) };
         let connected = result == ERROR_SUCCESS.0;
@@ -166,49 +201,37 @@ impl XInputBackend {
             // 首次发现设备 → Connected
             if !prev.connected {
                 info!("检测到 XInput 控制器 {slot}");
-                let mut battery_info = Default::default();
-                unsafe {
-                    XInputGetBatteryInformation(
-                        slot as u32,
-                        BATTERY_DEVTYPE(0u8),
-                        &mut battery_info,
-                    );
-                }
-                // XInput 电池类型：DISCONNECTED/WIRED=有线，ALKALINE/NIMH=无线
-                let wireless = matches!(battery_info.BatteryType.0, 0x02 | 0x03);
-                // 电量：只有真无线（2.4G 接收器）时 XInput 的 4 档电量才可信。
-                // 有线（WIRED）：供电恒定满格，显示 100% 会误导 → Unknown
-                // 蓝牙（DISCONNECTED）：XInput 返回不了真实电量（PadForge#187）→ Unknown
-                let level = if wireless {
-                    match battery_info.BatteryLevel {
-                        BATTERY_LEVEL_EMPTY => PowerLevel::Empty,
-                        BATTERY_LEVEL_LOW => PowerLevel::Low,
-                        BATTERY_LEVEL_MEDIUM => PowerLevel::Medium,
-                        BATTERY_LEVEL_FULL => PowerLevel::Full,
-                        _ => PowerLevel::Unknown,
-                    }
-                } else {
-                    PowerLevel::Unknown
-                };
+                let power = Self::read_power(slot);
+                prev.power = power.clone();
+                self.next_power_refresh[slot] = now + POWER_REFRESH_INTERVAL;
                 out.push(BackendEvent::Connected(DeviceDescriptor {
                     id: slot as DeviceId,
                     name: format!("XInput Controller {slot}"),
                     vendor_id: None,
                     product_id: None,
+                    interface_vendor_id: None,
+                    interface_product_id: None,
                     guid: format!("xinput:{slot}"),
                     is_standard: true,
-                    power: PowerInfo {
-                        level,
-                        is_charging: false,
-                        wireless,
-                    },
+                    power,
                 }));
                 prev.connected = true;
+            } else if now >= self.next_power_refresh[slot] {
+                let power = Self::read_power(slot);
+                self.next_power_refresh[slot] = now + POWER_REFRESH_INTERVAL;
+                if power != prev.power {
+                    prev.power = power.clone();
+                    out.push(BackendEvent::PowerChanged {
+                        device: slot as DeviceId,
+                        power,
+                    });
+                }
             }
         } else if prev.connected {
             warn!("XInput 控制器 {slot} 已拔出");
             out.push(BackendEvent::Disconnected(slot as DeviceId));
             prev.connected = false;
+            prev.power = PowerInfo::default();
         }
     }
 
@@ -227,9 +250,12 @@ impl XInputBackend {
                 name: "Virtual Controller".into(),
                 vendor_id: None,
                 product_id: None,
+                interface_vendor_id: None,
+                interface_product_id: None,
                 guid: "virtual:debug".into(),
                 is_standard: true,
                 power: PowerInfo {
+                    percent: None,
                     level: PowerLevel::Full,
                     is_charging: true,
                     wireless: false,

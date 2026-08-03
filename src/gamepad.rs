@@ -58,13 +58,14 @@ pub struct DeviceEntry {
 impl DeviceEntry {
     /// 电池百分比（UI 显示用；Unknown 为 -1 由 UI 隐藏）
     pub fn battery_percent(&self) -> i32 {
-        match self.descriptor.power.level {
-            crate::types::PowerLevel::Full => 100,
-            crate::types::PowerLevel::Medium => 66,
-            crate::types::PowerLevel::Low => 33,
-            crate::types::PowerLevel::Empty => 10,
-            crate::types::PowerLevel::Unknown => -1,
+        let power = &self.descriptor.power;
+        if !power.wireless {
+            return -1;
         }
+        power
+            .percent
+            .map(|percent| i32::from(percent.min(100)))
+            .unwrap_or_else(|| power.level.bar_percent())
     }
 }
 
@@ -231,6 +232,12 @@ impl GamepadManager {
                                     let mut map = devices.write().unwrap();
                                     if let Some(entry) = map.get_mut(id) {
                                         entry.connected = false;
+                                    }
+                                }
+                                BackendEvent::PowerChanged { device, power } => {
+                                    let mut map = devices.write().unwrap();
+                                    if let Some(entry) = map.get_mut(device) {
+                                        entry.descriptor.power = power.clone();
                                     }
                                 }
                                 _ => {
@@ -529,6 +536,7 @@ fn event_device(event: &BackendEvent) -> DeviceId {
     match event {
         BackendEvent::AxisChanged { device, .. } => *device,
         BackendEvent::ButtonChanged { device, .. } => *device,
+        BackendEvent::PowerChanged { device, .. } => *device,
         _ => 0,
     }
 }

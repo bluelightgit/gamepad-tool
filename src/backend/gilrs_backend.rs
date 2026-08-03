@@ -40,7 +40,9 @@ impl GilrsBackend {
             // 否则轴值会被裁剪，统计数据失真
             .with_default_filters(false)
             .build()
-            .map_err(|e| anyhow!("gilrs 初始化失败（Windows 需要 10.0.1703+ 以使用 WGI）: {e:?}"))?;
+            .map_err(|e| {
+                anyhow!("gilrs 初始化失败（Windows 需要 10.0.1703+ 以使用 WGI）: {e:?}")
+            })?;
 
         let mut backend = Self {
             gilrs,
@@ -77,16 +79,21 @@ impl GilrsBackend {
         let device_id = self.get_device_id(gilrs_id);
         let gamepad = self.gilrs.connected_gamepad(gilrs_id)?;
 
-        let (level, charging) = match gamepad.power_info() {
-            gilrs::PowerInfo::Unknown => (PowerLevel::Unknown, None),
-            gilrs::PowerInfo::Wired => (PowerLevel::Full, Some(true)),
-            gilrs::PowerInfo::Discharging(_) => (PowerLevel::Low, None),
-            gilrs::PowerInfo::Charging(_) => (PowerLevel::Medium, Some(true)),
-            gilrs::PowerInfo::Charged => (PowerLevel::Full, Some(false)),
+        let raw_power = gamepad.power_info();
+        let (level, percent, charging) = match raw_power {
+            gilrs::PowerInfo::Unknown => (PowerLevel::Unknown, None, false),
+            gilrs::PowerInfo::Wired => (PowerLevel::Unknown, None, false),
+            gilrs::PowerInfo::Discharging(percent) => {
+                (PowerLevel::from_percent(percent), Some(percent), false)
+            }
+            gilrs::PowerInfo::Charging(percent) => {
+                (PowerLevel::from_percent(percent), Some(percent), true)
+            }
+            gilrs::PowerInfo::Charged => (PowerLevel::Full, Some(100), false),
         };
 
         let wireless = matches!(
-            gamepad.power_info(),
+            raw_power,
             gilrs::PowerInfo::Discharging(_)
                 | gilrs::PowerInfo::Charging(_)
                 | gilrs::PowerInfo::Charged
@@ -103,11 +110,14 @@ impl GilrsBackend {
             name: gamepad.name().to_string(),
             vendor_id: gamepad.vendor_id(),
             product_id: gamepad.product_id(),
+            interface_vendor_id: gamepad.vendor_id(),
+            interface_product_id: gamepad.product_id(),
             guid,
             is_standard: true,
             power: PowerInfo {
+                percent,
                 level,
-                is_charging: charging.unwrap_or(false),
+                is_charging: charging,
                 wireless,
             },
         }))
@@ -122,7 +132,11 @@ impl GilrsBackend {
         out: &mut Vec<BackendEvent>,
     ) {
         let v = ((value + 1.0) / 2.0).clamp(0.0, 1.0);
-        let idx = if button == ButtonIdx::LeftTrigger { 0 } else { 1 };
+        let idx = if button == ButtonIdx::LeftTrigger {
+            0
+        } else {
+            1
+        };
         let prev = self.trigger_state.entry(device).or_insert([0.0f32, 0.0f32]);
         if (v - prev[idx]).abs() >= 0.005 {
             out.push(BackendEvent::ButtonChanged {
@@ -136,7 +150,13 @@ impl GilrsBackend {
     }
 
     /// 轴式 D-pad → 按钮事件（gilrs 约定：DPadX +1=右/-1=左，DPadY +1=上/-1=下）
-    fn emit_dpad(&mut self, device: DeviceId, axis: GAxis, value: f32, out: &mut Vec<BackendEvent>) {
+    fn emit_dpad(
+        &mut self,
+        device: DeviceId,
+        axis: GAxis,
+        value: f32,
+        out: &mut Vec<BackendEvent>,
+    ) {
         // 索引：0=左 1=右 2=上 3=下
         let pressed: Option<usize> = match axis {
             GAxis::DPadX => {
@@ -196,11 +216,7 @@ impl InputBackend for GilrsBackend {
     }
 
     fn vibration_capability(&mut self, device: DeviceId) -> VibrationCapability {
-        let Some((&gilrs_id, _)) = self
-            .id_map
-            .iter()
-            .find(|(_, &dev)| dev == device)
-        else {
+        let Some((&gilrs_id, _)) = self.id_map.iter().find(|(_, &dev)| dev == device) else {
             return VibrationCapability::unsupported();
         };
         let Some(gamepad) = self.gilrs.connected_gamepad(gilrs_id) else {
@@ -227,11 +243,7 @@ impl InputBackend for GilrsBackend {
         _left_trigger: f32,
         _right_trigger: f32,
     ) -> Result<()> {
-        let Some((&gilrs_id, _)) = self
-            .id_map
-            .iter()
-            .find(|(_, &dev)| dev == device)
-        else {
+        let Some((&gilrs_id, _)) = self.id_map.iter().find(|(_, &dev)| dev == device) else {
             return Ok(());
         };
         let left = left.clamp(0.0, 1.0);

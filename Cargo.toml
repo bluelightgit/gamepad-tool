@@ -46,6 +46,8 @@ toml = "0.8"
 [dependencies.windows-sys]
 version = "0.61.2"
 features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_UI_Input",
     "Win32_System_Console",

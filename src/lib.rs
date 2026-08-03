@@ -5,6 +5,7 @@
 // Core modules - 按正确的依赖顺序声明
 pub mod backend;
 mod core;
+mod device_metadata;
 pub mod gamepad;
 mod stats;
 pub mod types;

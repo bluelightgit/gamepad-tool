@@ -79,6 +79,8 @@ pub enum BackendEvent {
     Connected(DeviceDescriptor),
     /// 设备拔出
     Disconnected(DeviceId),
+    /// 电量或供电状态变化
+    PowerChanged { device: DeviceId, power: PowerInfo },
     /// 轴变化（值 -1.0..=1.0，原始数据无死区裁剪）
     AxisChanged {
         device: DeviceId,
@@ -99,8 +101,12 @@ pub enum BackendEvent {
 pub struct DeviceDescriptor {
     pub id: DeviceId,
     pub name: String,
+    /// 物理设备 VID/PID；可解析时优先于兼容接口身份。
     pub vendor_id: Option<u16>,
     pub product_id: Option<u16>,
+    /// WGI/HID/XInput 兼容接口暴露的 VID/PID，可能与物理设备不同。
+    pub interface_vendor_id: Option<u16>,
+    pub interface_product_id: Option<u16>,
     pub guid: String,
     /// 是否为标准 Gamepad 布局（false 表示走 SDL 映射）
     pub is_standard: bool,
@@ -135,13 +141,36 @@ impl Default for InputSnapshot {
 }
 
 /// 电量等级
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PowerLevel {
     Unknown,
     Empty,
     Low,
     Medium,
     Full,
+}
+
+impl PowerLevel {
+    /// 将真实百分比映射到 XInput 兼容的四档区间。
+    pub fn from_percent(percent: u8) -> Self {
+        match percent.min(100) {
+            0..=10 => Self::Empty,
+            11..=39 => Self::Low,
+            40..=69 => Self::Medium,
+            _ => Self::Full,
+        }
+    }
+
+    /// 四档电量在进度条中的示意位置；文本仍显示原始档位而非百分比。
+    pub fn bar_percent(self) -> i32 {
+        match self {
+            Self::Full => 100,
+            Self::Medium => 70,
+            Self::Low => 40,
+            Self::Empty => 10,
+            Self::Unknown => -1,
+        }
+    }
 }
 
 /// 按键状态
@@ -152,8 +181,10 @@ pub struct ButtonState {
 }
 
 /// 电量信息
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PowerInfo {
+    /// 设备/驱动提供的真实百分比；None 表示只有档位或无法读取。
+    pub percent: Option<u8>,
     pub level: PowerLevel,
     pub is_charging: bool,
     /// 连接方式：true=无线，false=有线（未知时视为有线）
@@ -198,6 +229,7 @@ pub struct GamepadHistoryPoint {
 impl Default for PowerInfo {
     fn default() -> Self {
         Self {
+            percent: None,
             level: PowerLevel::Unknown,
             is_charging: false,
             wireless: false,
@@ -205,3 +237,17 @@ impl Default for PowerInfo {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::PowerLevel;
+
+    #[test]
+    fn power_level_uses_xinput_compatible_ranges() {
+        assert_eq!(PowerLevel::from_percent(0), PowerLevel::Empty);
+        assert_eq!(PowerLevel::from_percent(10), PowerLevel::Empty);
+        assert_eq!(PowerLevel::from_percent(11), PowerLevel::Low);
+        assert_eq!(PowerLevel::from_percent(40), PowerLevel::Medium);
+        assert_eq!(PowerLevel::from_percent(70), PowerLevel::Full);
+        assert_eq!(PowerLevel::from_percent(100), PowerLevel::Full);
+    }
+}
