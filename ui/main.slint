@@ -40,6 +40,7 @@ export struct PerformanceData {
     coverage-r: float,
     circle-samples-l: int,
     circle-samples-r: int,
+    raw-report-hz: float,
 }
 
 // ---------- 主题（可切换；Rust 侧按配置写入颜色集） ----------
@@ -102,6 +103,7 @@ export global I18n {
     in-out property <string> stat-drop: "丢帧率";
     in-out property <string> stat-samples-l: "圆度样本 L";
     in-out property <string> stat-samples-r: "圆度样本 R";
+    in-out property <string> stat-raw-rate: "原始报告率";
     in-out property <string> clear-history: "清空历史";
     in-out property <string> record-on: "记录中";
     in-out property <string> record-off: "暂停记录";
@@ -645,6 +647,7 @@ export component MainWindow inherits Window {
         fps: 0.0, memory-mb: 0.0, rate-avg: 0.0, rate-min: 0.0, rate-max: 0.0,
         avg-interval-ms: 0.0, error-l: -1.0, error-r: -1.0, sample-hz: 0.0, drop-rate: -1.0,
         coverage-l: 0.0, coverage-r: 0.0, circle-samples-l: 0, circle-samples-r: 0,
+        raw-report-hz: 0.0,
     };
 
     in-out property <bool> is-initializing: true;
@@ -1310,6 +1313,11 @@ export component MainWindow inherits Window {
                             label: I18n.stat-samples-r;
                             value: performance.circle-samples-r >= 30 ? "" + performance.circle-samples-r : performance.circle-samples-r + "/30";
                             value-color: performance.circle-samples-r >= 30 ? Theme.success : Theme.warning;
+                        }
+                        StatCard {
+                            label: I18n.stat-raw-rate;
+                            value: performance.raw-report-hz > 0 ? Math.round(performance.raw-report-hz) + " Hz" : "--";
+                            value-color: Theme.primary;
                         }
 
                         // 操作按钮

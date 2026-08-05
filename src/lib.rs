@@ -6,7 +6,9 @@
 pub mod backend;
 mod core;
 mod device_metadata;
+mod game_input;
 pub mod gamepad;
+mod raw_input;
 mod stats;
 pub mod types;
 pub mod ui;

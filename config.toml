@@ -22,7 +22,7 @@ history_update_throttle_ms = 16
 memory_limit_mb = 100
 
 [ui]
-theme = "light"
+theme = "dark"
 language = "en"
 show_fps_counter = true
 show_memory_usage = false
@@ -31,4 +31,4 @@ button_size = 32
 joystick_size = 120
 trail_points = 1000
 show_trail = true
-show_shape_area = true
+show_shape_area = false

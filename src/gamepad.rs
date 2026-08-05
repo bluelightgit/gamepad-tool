@@ -16,6 +16,8 @@
 //! - 热插拔：Connected/Disconnected 事件直接增删设备
 
 use crate::backend::InputBackend;
+use crate::game_input::GameInputMonitor;
+use crate::raw_input::{raw_rate_for_device, raw_rate_for_single_device, RawInputMonitor};
 use crate::stats::GamepadAnalyzer;
 use crate::types::{
     BackendEvent, DeviceDescriptor, DeviceId, GamepadHistoryPoint, InputSnapshot,
@@ -93,6 +95,10 @@ pub struct GamepadManager {
     /// 震动指令（UI 写入，采集线程应用到后端）
     vibration_cmd: Arc<RwLock<[f32; 4]>>,
     vibration_revision: Arc<AtomicU32>,
+    /// 独立 Raw Input 线程；只统计原始 HID 报告，不替代输入后端。
+    raw_input: RawInputMonitor,
+    /// 独立 GameInput 线程；只统计 GIP 原始设备报告，不替代输入后端。
+    game_input: GameInputMonitor,
 }
 
 impl GamepadManager {
@@ -115,6 +121,8 @@ impl GamepadManager {
             debug_virtual,
             vibration_cmd: Arc::new(RwLock::new([0.0; 4])),
             vibration_revision: Arc::new(AtomicU32::new(0)),
+            raw_input: RawInputMonitor::new(),
+            game_input: GameInputMonitor::new(),
         })
     }
 
@@ -125,6 +133,23 @@ impl GamepadManager {
         }
         self.running.store(true, Ordering::Relaxed);
         info!("启动采集线程（后端: {}）", self.backend_name);
+
+        match self.raw_input.start() {
+            Ok(()) => info!("Raw Input 原始 HID 报告监听已启动"),
+            Err(error) => {
+                // Raw Input 仅用于增强遥测；初始化失败不影响 WGI/XInput 正常输入。
+                debug!("Raw Input 原始报告率不可用: {error}");
+            }
+        }
+
+        match self.game_input.start() {
+            Ok(()) => info!("GameInput/GIP 原始报告监听已启动"),
+            Err(error) => {
+                // GameInput 是可选增强遥测；没有运行库或不支持 GIP 原始报告时，
+                // 保持空值并继续使用 Raw Input/WGI/XInput。
+                debug!("GameInput/GIP 原始报告率不可用: {error}");
+            }
+        }
 
         let mut backend = std::mem::replace(
             &mut self.backend,
@@ -140,6 +165,8 @@ impl GamepadManager {
         let history_cap = self.history_cap.clone();
         let vibration_cmd = self.vibration_cmd.clone();
         let vibration_revision = self.vibration_revision.clone();
+        let raw_input = self.raw_input.telemetry();
+        let game_input = self.game_input.telemetry();
 
         self.collector = Some(
             std::thread::Builder::new()
@@ -294,15 +321,67 @@ impl GamepadManager {
                             }
                         }
 
-                        // 定期刷新后端动态报告率（真实报告率：WGI timestamp 率 / XInput packet 率）
+                        // 定期刷新后端状态报告率，并独立刷新两层原始报告率。
                         let publish_now = Instant::now();
                         if publish_now.duration_since(last_rate_update)
                             >= Duration::from_millis(500)
                         {
                             let rate = backend.take_report_rate();
-                            debug!("后端报告率更新: {rate:?}");
-                            for analyzer in analyzers.values_mut() {
+                            let elapsed = publish_now.duration_since(last_rate_update);
+                            let mut raw_rates = game_input.snapshot_rates(elapsed);
+                            raw_rates.extend(raw_input.snapshot_rates(elapsed));
+                            let descriptors = devices
+                                .read()
+                                .unwrap()
+                                .iter()
+                                .map(|(id, entry)| (*id, entry.descriptor.clone()))
+                                .collect::<HashMap<_, _>>();
+                            debug!(
+                                "后端状态报告率更新: {rate:?}, 原始报告设备数: {}",
+                                raw_rates.len()
+                            );
+                            for raw_rate in &raw_rates {
+                                debug!(
+                                    "原始报告统计: source={:?} vid={:?} pid={:?} usage={:?}:{:?} reports={} messages={} batched={} hz={:?} path={}",
+                                    raw_rate.source,
+                                    raw_rate.vendor_id,
+                                    raw_rate.product_id,
+                                    raw_rate.usage_page,
+                                    raw_rate.usage,
+                                    raw_rate.report_count,
+                                    raw_rate.message_count,
+                                    raw_rate.batched_report_count,
+                                    raw_rate.report_hz,
+                                    raw_rate.device_path,
+                                );
+                            }
+                            let single_device_fallback = (analyzers.len() == 1)
+                                .then(|| raw_rate_for_single_device(&raw_rates))
+                                .flatten();
+                            for (id, analyzer) in analyzers.iter_mut() {
                                 analyzer.set_report_rate(rate);
+                                let matched_raw_rate = descriptors.get(id).and_then(|descriptor| {
+                                    raw_rate_for_device(descriptor, &raw_rates)
+                                });
+                                let raw_rate = matched_raw_rate.or(single_device_fallback);
+                                if let Some(descriptor) = descriptors.get(id) {
+                                    debug!(
+                                        "原始报告关联: id={} name={} physical={:?}:{:?} interface={:?}:{:?} hz={:?}",
+                                        id,
+                                        descriptor.name,
+                                        descriptor.vendor_id,
+                                        descriptor.product_id,
+                                        descriptor.interface_vendor_id,
+                                        descriptor.interface_product_id,
+                                        raw_rate,
+                                    );
+                                }
+                                if matched_raw_rate.is_none() && raw_rate.is_some() {
+                                    debug!(
+                                        "设备 {id} 使用单设备原始报告回退关联，原始报告率={raw_rate:?}"
+                                    );
+                                }
+                                analyzer.set_raw_report_rate(raw_rate);
                             }
                             last_rate_update = publish_now;
                         }
@@ -372,6 +451,8 @@ impl GamepadManager {
     /// 停止采集线程（阻塞等待退出）
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
+        self.game_input.stop();
+        self.raw_input.stop();
         if let Some(handle) = self.collector.take() {
             let _ = handle.join();
         }

@@ -568,6 +568,7 @@ impl UiState {
                 coverage_r: st.right_coverage,
                 circle_samples_l: st.left_circle_samples as i32,
                 circle_samples_r: st.right_circle_samples as i32,
+                raw_report_hz: st.raw_report_hz.unwrap_or(0.0) as f32,
             });
             self.last_stats_refresh = now;
         }
@@ -682,6 +683,7 @@ impl MainWindowController {
             coverage_r: 0.0,
             circle_samples_l: 0,
             circle_samples_r: 0,
+            raw_report_hz: 0.0,
         });
 
         // 后端名称
@@ -1264,6 +1266,7 @@ fn apply_i18n(window: &MainWindow, lang: &str) {
     i18n.set_stat_drop(t("丢帧率", "Drop Rate"));
     i18n.set_stat_samples_l(t("圆度样本 L", "Circle Samples L"));
     i18n.set_stat_samples_r(t("圆度样本 R", "Circle Samples R"));
+    i18n.set_stat_raw_rate(t("原始报告率", "Raw Report Rate"));
     i18n.set_clear_history(t("清空历史", "Clear History"));
     i18n.set_record_on(t("记录中", "Recording"));
     i18n.set_record_off(t("暂停记录", "Paused"));

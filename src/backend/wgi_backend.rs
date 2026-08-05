@@ -139,8 +139,16 @@ impl WgiBackend {
         let device_id = self.next_id;
         self.next_id += 1;
 
-        let interface_vendor = controller.HardwareVendorId().unwrap_or(0);
-        let interface_product = controller.HardwareProductId().unwrap_or(0);
+        // WGI 对无法读取的硬件 ID 返回 0；0 不是有效 VID/PID，不能包装成
+        // `Some(0)`，否则后续 Raw Input 关联会把这个设备误认为有身份但永远匹配不到。
+        let interface_vendor = controller
+            .HardwareVendorId()
+            .ok()
+            .filter(|value| *value != 0);
+        let interface_product = controller
+            .HardwareProductId()
+            .ok()
+            .filter(|value| *value != 0);
         let is_wireless = controller.IsWireless().unwrap_or(false);
         let wgi_name = controller
             .DisplayName()
@@ -148,7 +156,7 @@ impl WgiBackend {
             .map(|value| value.to_string())
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| {
-                if interface_vendor == 0x045e {
+                if interface_vendor == Some(0x045e) {
                     if is_wireless {
                         "Xbox Wireless Controller".to_string()
                     } else {
@@ -158,7 +166,10 @@ impl WgiBackend {
                     "WGI Gamepad".to_string()
                 }
             });
-        let physical = resolve_physical_device(interface_vendor, interface_product);
+        let physical = match (interface_vendor, interface_product) {
+            (Some(vendor), Some(product)) => resolve_physical_device(vendor, product),
+            _ => None,
+        };
         let name = physical
             .as_ref()
             .map(|metadata| metadata.display_name.clone())
@@ -166,11 +177,11 @@ impl WgiBackend {
         let vendor = physical
             .as_ref()
             .and_then(|metadata| metadata.vendor_id)
-            .unwrap_or(interface_vendor);
+            .or(interface_vendor);
         let product = physical
             .as_ref()
             .and_then(|metadata| metadata.product_id)
-            .unwrap_or(interface_product);
+            .or(interface_product);
         if let Some(metadata) = &physical {
             debug!(
                 "WGI 物理设备元数据: pnp={} container={:?}",
@@ -199,13 +210,17 @@ impl WgiBackend {
         info!(
             "WGI 设备接入: {} physical={:04x}:{:04x} interface={:04x}:{:04x} id={} wireless={} battery={:?}",
             name,
-            vendor,
-            product,
-            interface_vendor,
-            interface_product,
+            vendor.unwrap_or_default(),
+            product.unwrap_or_default(),
+            interface_vendor.unwrap_or_default(),
+            interface_product.unwrap_or_default(),
             device_id,
             battery.wireless,
             battery.level
+        );
+        debug!(
+            "WGI 设备唯一标识: id={} non_roamable_id={}",
+            device_id, non_roamable_id
         );
 
         self.devices.push(WgiDevice {
@@ -224,11 +239,15 @@ impl WgiBackend {
         Some(BackendEvent::Connected(DeviceDescriptor {
             id: device_id,
             name,
-            vendor_id: Some(vendor),
-            product_id: Some(product),
-            interface_vendor_id: Some(interface_vendor),
-            interface_product_id: Some(interface_product),
-            guid: format!("{:04x}:{:04x}", vendor, product),
+            vendor_id: vendor,
+            product_id: product,
+            interface_vendor_id: interface_vendor,
+            interface_product_id: interface_product,
+            guid: format!(
+                "{:04x}:{:04x}",
+                vendor.unwrap_or_default(),
+                product.unwrap_or_default()
+            ),
             is_standard: true,
             power: self.devices.last().unwrap().battery.clone(),
         }))
